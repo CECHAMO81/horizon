@@ -69,6 +69,7 @@ horizon-release-sign = { path = "../crates/horizon-release-sign" }
 horizon-telemetry = { path = "../crates/horizon-telemetry" }
 # Backup names carry the local time, as vanilla's do
 base64 = "0.22"
+rpassword = "7.5.4"
 chrono = { version = "0.4", default-features = false, features = ["clock"] }
 # The session file's random name.
 getrandom = "0.3"

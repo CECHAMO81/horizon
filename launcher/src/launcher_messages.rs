@@ -32,6 +32,7 @@ impl Launcher {
                 if saved != self.accounts {
                     self.replace_accounts(saved);
                     self.load_profile_heads();
+                    self.refresh_account_skins();
                 }
             }
         }
@@ -111,6 +112,16 @@ impl Launcher {
             Msg::Owner(owns) => self.owner = Some(owns),
             Msg::AccountHead(uuid, url, face, failed) => {
                 self.profile_heads.loaded(&uuid, &url, face, failed)
+            }
+            Msg::AccountSkin(key, result) => {
+                // The pictures on disk changed: bake the face and previews again.
+                self.account_skins.forget(&key);
+                if let Some(panel) = &mut self.account_skin {
+                    if panel.key == key {
+                        panel.note =
+                            Some(result.map(|()| tr("Skin and cape updated.").to_string()));
+                    }
+                }
             }
             Msg::AccountProgress(uuid, generation, phase) => {
                 if self.auth_busy.get(&uuid) == Some(&generation) {
@@ -271,8 +282,12 @@ impl Launcher {
                     self.sign_in_target = None;
                     self.replace_accounts(Accounts::load());
                     self.load_profile_heads();
+                    self.refresh_account_skins();
                     self.load_auth_statuses(false);
-                    // Sign-in refuses accounts that don't own the game.
+                    self.third_party.clear();
+                    self.sign_in_third_party = None;
+                    // Sign-in refuses accounts that don't own the game; a third-party account is
+                    // playable while it is signed in.
                     self.owner = Some(true);
                     self.owner_screen_open = false;
                     // The sign-in opened the store already, so this doesn't wait for it.
@@ -344,6 +359,8 @@ impl Launcher {
         match result {
             Ok(owns) => {
                 self.replace_accounts(Accounts::load());
+                self.load_profile_heads();
+                self.refresh_account_skins();
                 self.auth_status.remove(&uuid);
                 #[cfg(target_os = "linux")]
                 self.clear_storage_note(&uuid);

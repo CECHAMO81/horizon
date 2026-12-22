@@ -220,8 +220,16 @@ fn parse_secret(result: Result<Option<String>, String>) -> Result<Option<Secrets
         .transpose()
 }
 
-fn read(store: &dyn SecretStore, uuid: &str) -> Result<Option<Secrets>, String> {
-    parse_secret(store.get(uuid))
+fn read(store: &dyn SecretStore, account: &Account) -> Result<Option<Secrets>, String> {
+    parse_secret(store.get(&account.secret_key()))
+}
+
+/// The store key of the account named by `uuid` (a Microsoft account keeps `uuid` itself).
+fn key_for(uuid: &str) -> String {
+    Accounts::load()
+        .find(uuid)
+        .map(|a| a.secret_key())
+        .unwrap_or_else(|| uuid.to_owned())
 }
 
 /// Inspect local expiry and remembered failures without contacting authentication services.
@@ -252,7 +260,9 @@ fn status_within(
         progress(Phase::Queued);
         let _operation = lock_within(store, within)?;
         progress(Phase::Keychain);
-        Ok::<_, String>(Status::from_secrets(read(store, uuid)?.as_ref()))
+        Ok::<_, String>(Status::from_secrets(
+            parse_secret(store.get(&key_for(uuid)))?.as_ref(),
+        ))
     })();
     result.unwrap_or_else(|e| Status::failed(&e))
 }
@@ -290,7 +300,8 @@ fn statuses_within(
         for uuid in uuids {
             progress(uuid, Phase::Keychain);
         }
-        let keys: Vec<&str> = uuids.iter().map(String::as_str).collect();
+        let keys_owned: Vec<String> = uuids.iter().map(|u| key_for(u)).collect();
+        let keys: Vec<&str> = keys_owned.iter().map(String::as_str).collect();
         let found = store.get_many(&keys);
         Ok::<_, String>(
             uuids
@@ -437,43 +448,46 @@ pub(super) fn refresh_account_tracked(
         progress(Phase::Queued);
         let _operation = lock(store)?;
         progress(Phase::Keychain);
-        let Some(secrets) = read(store, &account.uuid)? else {
+        let Some(secrets) = read(store, account)? else {
             return Ok(Status::from_secrets(None));
         };
         let before =
             serde_json::to_string(&secrets).map_err(|_| "Could not read the saved sign-in.")?;
-        let (mut status, secrets) =
-            match check_with(ep, client_id, account, secrets, renew, progress) {
-                Check::Owns(renewed, s) | Check::Trusted(renewed, s) => {
-                    // A new name or skin goes to accounts.json, as launch() saves it, so the
-                    // row and its profile head follow the refresh, not the next Play.
-                    let mut saved = Accounts::load_from(accounts);
-                    if saved
-                        .accounts
-                        .iter()
-                        .any(|a| a.uuid == renewed.uuid && *a != renewed)
-                    {
-                        saved.update(renewed);
-                        profile_changed = saved.save_to(accounts).is_ok();
-                    }
-                    (Status::from_secrets(Some(&s)), s)
+        let checked = match &account.provider {
+            Some(service) => check_yggdrasil_with(service, account, secrets, progress),
+            None => check_with(ep, client_id, account, secrets, renew, progress),
+        };
+        let (mut status, secrets) = match checked {
+            Check::Owns(renewed, s) | Check::Trusted(renewed, s) => {
+                // A new name or skin goes to accounts.json, as launch() saves it, so the
+                // row and its profile head follow the refresh, not the next Play.
+                let mut saved = Accounts::load_from(accounts);
+                if saved
+                    .accounts
+                    .iter()
+                    .any(|a| a.uuid == renewed.uuid && *a != renewed)
+                {
+                    saved.update(renewed);
+                    profile_changed = saved.save_to(accounts).is_ok();
                 }
-                Check::DoesNot(s) => (Status::from_secrets(Some(&s)), s),
-                Check::NoAnswer(e, s) => {
-                    let mut status = Status::from_secrets(Some(&s));
-                    if !s.sign_in_required {
-                        status.state = State::Retry;
-                    }
-                    status.message = e;
-                    (status, s)
+                (Status::from_secrets(Some(&s)), s)
+            }
+            Check::DoesNot(s) => (Status::from_secrets(Some(&s)), s),
+            Check::NoAnswer(e, s) => {
+                let mut status = Status::from_secrets(Some(&s));
+                if !s.sign_in_required {
+                    status.state = State::Retry;
                 }
-            };
+                status.message = e;
+                (status, s)
+            }
+        };
         let after =
             serde_json::to_string(&secrets).map_err(|_| "Could not save the renewed sign-in.")?;
         if before != after {
             progress(Phase::Saving);
         }
-        if before != after && store.set(&account.uuid, &after).is_err() {
+        if before != after && store.set(&account.secret_key(), &after).is_err() {
             status.state = State::Retry;
             status.message = if cfg!(target_os = "macos") {
                 crate::i18n::tr("Could not save the sign-in. Check the launcher folder.").into()
@@ -529,8 +543,11 @@ pub(super) fn join_server_with(
     }
     let secrets = {
         let _operation = lock(store)?;
-        read(store, &account.uuid)?.ok_or("Sign in with a Minecraft account first.")?
+        read(store, account)?.ok_or("Sign in with a Minecraft account first.")?
     };
+    if let Some(service) = &account.provider {
+        return yggdrasil::join(service, &secrets.minecraft_token, &account.uuid, server_id);
+    }
     let body = json!({
         "accessToken": secrets.minecraft_token,
         "selectedProfile": account.uuid,

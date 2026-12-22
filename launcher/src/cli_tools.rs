@@ -26,6 +26,7 @@ const NOT_TOOLS: &[&str] = &[
     "play",
     "server",
     "account sign-in",
+    "account sign-in-third-party",
     "account list",
 ];
 
@@ -358,6 +359,7 @@ fn session_tool(words: &str) -> &'static str {
         "play" => "`play` (its `arg` needs `confirm: true`), then the `game_*` tools",
         "server" => "`server`, `server_command`, `server_log`, `server_stop`",
         "account sign-in" => "`account_sign_in`",
+        "account sign-in-third-party" => "`account_sign_in_third_party`",
         "account list" => "`account_list`",
         "mcp" => "none: this command is the MCP server",
         "agent-config" => "none: it prints how to connect a client to `mcp`",
@@ -523,6 +525,7 @@ mod tests {
             "play",
             "server",
             "account_sign_in",
+            "account_sign_in_third_party",
             "account_session",
             "cli_path",
         ] {

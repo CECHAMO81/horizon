@@ -113,15 +113,29 @@ pub(super) enum ServersCmd {
 }
 #[derive(Subcommand)]
 pub(super) enum AccountCmd {
-    /// The signed-in accounts and which one plays
+    /// The signed-in accounts, their provider (Microsoft or a third-party service) and which one
+    /// plays
     List,
     /// Sign in with a Microsoft account in your browser (device code). Play needs one that owns
-    /// Minecraft: Java Edition
+    /// Minecraft: Java Edition, or a third-party service account (sign-in-third-party)
     SignIn {
         /// Sign this account (name or UUID) in again: another Microsoft account is refused and
         /// who plays stays the same
         #[arg(long = "for")]
         target: Option<String>,
+    },
+    /// Sign in with a third-party Yggdrasil service (LittleSkin, Ely.by, or a URL); Java Edition
+    /// instances launch through authlib-injector
+    SignInThirdParty {
+        /// Service: littleskin, ely.by, or a base URL
+        #[arg(long)]
+        service: String,
+        /// Username or email
+        #[arg(long)]
+        username: String,
+        /// Password (prompted if omitted)
+        #[arg(long)]
+        password: Option<String>,
     },
     /// Renew an account's session now, even when its access token is still fresh
     Refresh { who: String },
@@ -756,15 +770,16 @@ pub(super) enum Cmd {
         /// ATLauncher or GDLauncher (default: the launcher's, then every launcher's default)
         #[arg(long, conflicts_with = "download")]
         minecraft: Option<PathBuf>,
-        /// Download Minecraft from Mojang for the signed-in account that owns it, instead of
-        /// using an install
+        /// Download Minecraft from Mojang for the signed-in account that can play (a Microsoft
+        /// account that owns it, or a third-party service account), instead of using an install
         #[arg(long)]
         download: bool,
         /// The installed version (default: the selected one)
         #[arg(long)]
         version: Option<String>,
     },
-    /// Start the client (needs a signed-in Microsoft account that owns Minecraft: Java Edition)
+    /// Start the client (needs a signed-in account that can play: a Microsoft one that owns
+    /// Minecraft: Java Edition, or a third-party service account)
     Play {
         /// Allow missing original Java asset/data jars to be downloaded from Modrinth
         #[arg(long)]
@@ -899,7 +914,8 @@ pub(super) enum Cmd {
     Notes { tag: Option<String> },
     /// Show the website, documentation, Discord and sponsor links
     Links,
-    /// Microsoft accounts: list them (the default), sign in, sign out, or pick the one that plays
+    /// Accounts: list them (the default), sign in (Microsoft or a third-party service), sign out,
+    /// or pick the one that plays
     Account {
         #[command(subcommand)]
         action: Option<AccountCmd>,

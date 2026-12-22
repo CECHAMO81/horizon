@@ -87,14 +87,14 @@ Prepare a version's resources from your own Minecraft install, or from Mojang.
     horizon-launcher prepare
 
 - `--minecraft`: The game folder of the official launcher, Prism Launcher, MultiMC, the Modrinth App, ATLauncher or GDLauncher (default: the launcher's, then every launcher's default)
-- `--download`: Download Minecraft from Mojang for the signed-in account that owns it, instead of using an install
+- `--download`: Download Minecraft from Mojang for the signed-in account that can play (a Microsoft account that owns it, or a third-party service account), instead of using an install
 - `--version`: The installed version (default: the selected one)
 
 MCP: `prepare`.
 
 ## `horizon-launcher play`
 
-Start the client (needs a signed-in Microsoft account that owns Minecraft: Java Edition).
+Start the client (needs a signed-in account that can play: a Microsoft one that owns Minecraft: Java Edition, or a third-party service account).
 
     horizon-launcher play
 
@@ -187,7 +187,7 @@ MCP: `links`.
 
 ## `horizon-launcher account list`
 
-The signed-in accounts and which one plays.
+The signed-in accounts, their provider (Microsoft or a third-party service) and which one plays.
 
     horizon-launcher account list
 
@@ -195,13 +195,25 @@ MCP: `account_list`.
 
 ## `horizon-launcher account sign-in`
 
-Sign in with a Microsoft account in your browser (device code). Play needs one that owns Minecraft: Java Edition.
+Sign in with a Microsoft account in your browser (device code). Play needs one that owns Minecraft: Java Edition, or a third-party service account (sign-in-third-party).
 
     horizon-launcher account sign-in
 
 - `--for`: Sign this account (name or UUID) in again: another Microsoft account is refused and who plays stays the same
 
 MCP: `account_sign_in`.
+
+## `horizon-launcher account sign-in-third-party`
+
+Sign in with a third-party Yggdrasil service (LittleSkin, Ely.by, or a URL); Java Edition instances launch through authlib-injector.
+
+    horizon-launcher account sign-in-third-party --service <SERVICE> --username <USERNAME>
+
+- `--service`: Service: littleskin, ely.by, or a base URL
+- `--username`: Username or email
+- `--password`: Password (prompted if omitted)
+
+MCP: `account_sign_in_third_party`.
 
 ## `horizon-launcher account refresh`
 

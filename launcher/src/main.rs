@@ -100,6 +100,7 @@ mod servers_page;
 mod setup_page;
 mod shell;
 mod shortcut_page;
+mod skin_preview;
 mod specimen;
 mod sticky;
 mod switch_page;
@@ -107,6 +108,7 @@ mod switch_page;
 mod test_lock;
 mod theme;
 mod themes_page;
+mod third_party_page;
 mod titlebar;
 mod version_picker;
 mod version_sizes;
@@ -132,6 +134,7 @@ use horizon_launcher::native_mods;
 use horizon_launcher::native_status;
 use horizon_launcher::storage;
 use horizon_launcher::telemetry;
+use horizon_launcher::yggdrasil;
 use native_consent::PendingConsent;
 use scrollbar::Scrollbar;
 use std::borrow::Cow;
@@ -569,10 +572,18 @@ struct Launcher {
     /// The toast last drawn (`glass_toast`), by its number.
     toast_seen: Option<u64>,
     root_focus: FocusHandle,
-    /// Microsoft accounts (accounts.json), the sign-in under way and what it last showed.
+    /// Accounts (accounts.json), the sign-in under way and what it last showed.
     accounts: Accounts,
     #[cfg(target_os = "linux")]
     storage_note: Option<(String, Option<String>)>,
+    /// The third-party (Yggdrasil/authlib-injector) sign-in form, on the owner gate and in Settings.
+    third_party: third_party_page::ThirdParty,
+    /// The third-party service a sign-in under way is for, shown while it runs.
+    sign_in_third_party: Option<String>,
+    /// Signed-in accounts' skin and cape previews, baked from `skins/accounts`.
+    account_skins: skin_preview::AccountSkins,
+    /// The signed-in account whose skin and cape panel is open in Settings, if any.
+    account_skin: Option<skin_preview::AccountSkinPanel>,
     auth_status: HashMap<String, account::session::Status>,
     auth_progress: HashMap<String, account::session::Phase>,
     profile_heads: profile_heads::Heads,
@@ -1293,6 +1304,7 @@ mod tests {
             name: "TestAccount".into(),
             skin: None,
             cape: None,
+            provider: None,
         }));
         assert!(sign_in_change(&mut shown, SignInState::Starting).is_some());
         assert!(sign_in_change(&mut shown, SignInState::Starting).is_none());

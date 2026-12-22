@@ -1,8 +1,10 @@
 //! The launcher's core, shared by the GUI, the CLI and the MCP server.
 pub mod account;
+pub mod account_skins;
 pub mod agents;
 #[cfg(target_os = "android")]
 pub mod android;
+pub mod authlib;
 pub mod backend;
 pub mod browser;
 pub mod build_import;
@@ -65,6 +67,7 @@ pub mod servers;
 pub mod setup_args;
 pub mod shop;
 pub mod shortcut;
+pub mod skins;
 pub mod sources;
 pub mod tailscale;
 pub mod telemetry;
@@ -77,6 +80,7 @@ pub mod wardrobe;
 #[cfg(windows)]
 mod windows_runtime;
 pub mod worlds;
+pub mod yggdrasil;
 
 pub mod jars;
 

@@ -154,7 +154,7 @@ impl Launcher {
                 &[("version", &version)],
             ),
             Some(false) => trf(
-                "Not prepared. Sign in with the Microsoft account that owns Minecraft {version} first.",
+                "Not prepared. Sign in with an account that owns Minecraft {version} first (Microsoft or a third-party service).",
                 &[("version", &version)],
             ),
             None => backend::resources_summary(prepared, !silent, &version),
@@ -289,19 +289,19 @@ impl Launcher {
         };
         // The top bar shows who plays; a row only when there is something to do about it: no
         // account that owns the game (Play needs one), or offline. The glass look's top bar has
-        // Sign in with Microsoft and says Offline itself.
+        // Sign in and says Offline itself.
         if !t.glass {
             if self.owner == Some(false) {
                 rows = rows.child(index_row(
                     5,
-                    tr("Microsoft account"),
+                    tr("Account"),
                     Some(
                         div()
                             .child(format!("{}.", tr(account::NEEDS_OWNER)))
                             .into_any_element(),
                     ),
                     Some(
-                        microsoft::sign_in_button("gate-sign-in", &t)
+                        button("gate-sign-in", "Sign in", Kind::Secondary, &t)
                             .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
                                 this.sign_in_to_play();
                                 cx.notify();
@@ -316,7 +316,7 @@ impl Launcher {
                     tr("Playing offline"),
                     Some(
                         div()
-                            .child(tr("Online servers need a Microsoft account."))
+                            .child(tr("Online servers need a signed-in account."))
                             .into_any_element(),
                     ),
                     Some(

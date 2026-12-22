@@ -23,6 +23,7 @@ fn player() -> Player {
         uuid: "069a79f444e94726a5befca90e38aaf5".into(),
         token: "mc-token".into(),
         xuid: "2535400000000000".into(),
+        provider: None,
     }
 }
 
@@ -130,6 +131,49 @@ fn a_modern_version_gets_its_rules_placeholders_and_classpath() {
         windows.contains(&"-Xss1M".into()),
         cfg!(target_arch = "x86")
     );
+    let _ = fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn a_third_party_account_launches_with_the_yggdrasil_user_type() {
+    let dir = scratch("third-party");
+    let (mc, game, natives) = (dir.join("mc"), dir.join("game"), dir.join("natives"));
+    let java = dir.join("java");
+    let mut third = player();
+    third.provider = Some("https://littleskin.cn/api/yggdrasil".into());
+    let extra = crate::authlib::agent_args(
+        Path::new("/data/authlib-injector.jar"),
+        "https://littleskin.cn/api/yggdrasil",
+    );
+    let launch = Launch {
+        minecraft: &mc,
+        game_dir: &game,
+        natives: &natives,
+        java: &java,
+        memory_mb: 2048,
+        jvm_args: &extra,
+        player: &third,
+        os: "linux",
+        window: None,
+        server: None,
+    };
+    let cmd = command(&modern(), &launch).unwrap();
+    let a = args(&cmd);
+    let at = |s: &str| {
+        a.iter()
+            .position(|x| x == s)
+            .unwrap_or_else(|| panic!("no {s} in {a:?}"))
+    };
+    // authlib-injector patches the Yggdrasil flow; the game is told it is that flow, not MSA.
+    assert_eq!(a[at("--userType") + 1], "mojang");
+    assert_eq!(a[at("--accessToken") + 1], "mc-token");
+    assert_eq!(a[at("--username") + 1], "Notch");
+    let agent = "-javaagent:/data/authlib-injector.jar=https://littleskin.cn/api/yggdrasil";
+    assert!(a.contains(&agent.into()));
+    assert!(a.contains(&"-Dauthlibinjector.side=client".into()));
+    // JVM options, the agent among them, come before the main class and game arguments.
+    assert!(at(agent) < at("net.minecraft.client.main.Main"));
+    assert!(at("-Dauthlibinjector.side=client") < at("net.minecraft.client.main.Main"));
     let _ = fs::remove_dir_all(&dir);
 }
 

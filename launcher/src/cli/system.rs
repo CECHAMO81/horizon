@@ -167,6 +167,7 @@ pub(super) fn account_command(action: AccountCmd, as_json: bool) -> Result<(), S
                 json(serde_json::json!({
                     "accounts": accounts.accounts.iter().zip(statuses).map(|(a, status)| serde_json::json!({
                         "name": a.name, "uuid": a.uuid,
+                        "provider": a.provider, "kind": a.kind(),
                         "selected": accounts.selected.as_ref() == Some(&a.uuid),
                         "authentication": status,
                     })).collect::<Vec<_>>(),
@@ -175,8 +176,9 @@ pub(super) fn account_command(action: AccountCmd, as_json: bool) -> Result<(), S
                 }));
             } else if accounts.accounts.is_empty() {
                 println!(
-                    "No Microsoft account signed in. Play needs one that owns Minecraft: Java \
-                     Edition: horizon-launcher account sign-in"
+                    "No account signed in. Play needs a Microsoft account that owns Minecraft: Java \
+                     Edition, or a third-party service account: horizon-launcher account sign-in or \
+                     horizon-launcher account sign-in-third-party --service littleskin --username NAME"
                 );
             } else {
                 for (a, status) in accounts.accounts.iter().zip(statuses) {
@@ -195,7 +197,13 @@ pub(super) fn account_command(action: AccountCmd, as_json: bool) -> Result<(), S
                         account::session::State::Retry => format!(": {}", status.message),
                         _ => String::new(),
                     };
-                    println!("{mark} {}  {}  {}{why}", a.name, a.uuid, status.label());
+                    println!(
+                        "{mark} {}  {}  ({})  {}{why}",
+                        a.name,
+                        a.uuid,
+                        a.kind(),
+                        status.label()
+                    );
                 }
                 if !accounts.has_owner(store.expect("accounts were listed")) {
                     println!(
@@ -273,6 +281,39 @@ pub(super) fn account_command(action: AccountCmd, as_json: bool) -> Result<(), S
             kept_after_exit(&signed_in)?;
             println!("Signed in as {}.", signed_in.name);
         }
+        AccountCmd::SignInThirdParty {
+            service,
+            username,
+            password,
+        } => {
+            let password = match password {
+                Some(p) => p,
+                None => {
+                    eprint!("Password: ");
+                    std::io::Write::flush(&mut std::io::stderr()).map_err(|e| e.to_string())?;
+                    rpassword::read_password().map_err(|e| e.to_string())?
+                }
+            };
+            let (signed_in, secrets) =
+                account::finish_yggdrasil_sign_in(&service, &username, &password)?;
+            accounts.add(account::store(), signed_in.clone(), &secrets)?;
+            accounts.save()?;
+            if as_json {
+                json(serde_json::json!({
+                    "signed_in": signed_in.uuid,
+                    "name": signed_in.name,
+                    "provider": signed_in.provider,
+                    "kind": signed_in.kind(),
+                }));
+            } else {
+                println!("Signed in as {} ({}).", signed_in.name, signed_in.kind());
+            }
+            if let Some(said) = account::no_keychain(std::slice::from_ref(&signed_in)) {
+                if !as_json {
+                    eprintln!("{said}");
+                }
+            }
+        }
         AccountCmd::SignOut { who } => {
             let a = find(&accounts, &who)?;
             Accounts::sign_out(account::store(), &a.uuid)?;
@@ -282,7 +323,7 @@ pub(super) fn account_command(action: AccountCmd, as_json: bool) -> Result<(), S
             let a = find(&accounts, &who)?;
             accounts.play_as(&a.uuid)?;
             accounts.save()?;
-            println!("The game plays as {}.", a.name);
+            println!("The game plays as {} ({}).", a.name, a.kind());
         }
     }
     Ok(())

@@ -1,7 +1,7 @@
 //! The owner gate in the window (`horizon_launcher::account::launch`): the screen that asks for a
-//! Microsoft account that owns Minecraft: Java Edition. It covers the launcher once for players
-//! without one (those who played offline before the gate), and again whenever Play is refused.
-//! The sign-in runs on it, code and all.
+//! Microsoft account that owns Minecraft: Java Edition, or a third-party Yggdrasil service
+//! account. It covers the launcher once for players without one (those who played offline before
+//! the gate), and again whenever Play is refused. The sign-in runs on it, code and all.
 use super::*;
 use microsoft::CodeAction;
 
@@ -29,6 +29,7 @@ impl Launcher {
     /// Closes it; it comes back with the next refused Play.
     fn close_owner_screen(&mut self) {
         self.cancel_sign_in();
+        self.third_party.close();
         self.owner_screen_open = false;
         if !self.settings.owner_notice_seen {
             self.settings.owner_notice_seen = true;
@@ -45,13 +46,19 @@ impl Launcher {
             _ => String::new(),
         };
         // The screenshot preview shows a code without asking Microsoft for one.
+        let starting = self.sign_in_starting_text();
         let state = match &self.sign_in_state {
-            _ if sign_in_preview() => Shown::Code("https://www.microsoft.com/link", "K7Q-4MXR"),
-            _ if !configured => Shown::Error(tr(account::NOT_CONFIGURED)),
-            Some(SignInState::Starting) => Shown::Starting("Asking Microsoft…"),
-            Some(SignInState::Working(phase)) => Shown::Starting(phase.label()),
-            Some(SignInState::Code(code)) => Shown::Code(&code.verification_uri, &code.user_code),
-            Some(SignInState::Done(Err(_))) => Shown::Error(&error),
+            _ if sign_in_preview() => Shown::Code(
+                "https://www.microsoft.com/link".to_string(),
+                "K7Q-4MXR".to_string(),
+            ),
+            Some(SignInState::Starting) => Shown::Starting(starting),
+            Some(SignInState::Working(phase)) => Shown::Starting(phase.label().to_string()),
+            Some(SignInState::Code(code)) => {
+                Shown::Code(code.verification_uri.clone(), code.user_code.clone())
+            }
+            Some(SignInState::Done(Err(_))) => Shown::Error(error),
+            _ if !configured => Shown::Error(tr(account::NOT_CONFIGURED).to_string()),
             Some(SignInState::Done(Ok(_))) | None => Shown::Idle,
         };
         if crate::glass_ui::on() {
@@ -70,7 +77,7 @@ impl Launcher {
             .child(
                 shell::text(theme::night::CAPTION, shell::c(n.muted))
                     .font_weight(FontWeight::SEMIBOLD)
-                    .child(tr("Microsoft account").to_string()),
+                    .child(tr("Account").to_string()),
             )
             .child(
                 shell::text(theme::night::TITLE, shell::c(n.ink))
@@ -78,11 +85,11 @@ impl Launcher {
                     .child(tr("Sign in to play").to_string()),
             )
             .child(line(
-                "Horizon needs a Microsoft account that owns Minecraft: Java Edition, like other launchers.",
+                "Horizon needs a Microsoft account that owns Minecraft: Java Edition, like other launchers, or a third-party service account (LittleSkin, Ely.by, or any Yggdrasil service).",
                 n.ink_soft,
             ))
             .child(line(
-                "No Minecraft install needed: Horizon downloads it from Mojang for your account.",
+                "Java Edition instances play through authlib-injector. Your worlds, offline names and settings stay where they are.",
                 n.ink_soft,
             ));
         let raised = || {
@@ -93,7 +100,7 @@ impl Launcher {
                 .rounded(px(theme::night::RADIUS_CONTROL))
                 .bg(plate::alpha(n.card_hi, n.card_hi_alpha))
         };
-        body = match state {
+        body = match &state {
             Shown::Code(uri, user_code) => body
                 .child(
                     raised()
@@ -134,7 +141,7 @@ impl Launcher {
                 )
                 .child(account_choice(&t, cx)),
             Shown::Starting(what) => body.child(raised().child(
-                shell::text(theme::night::UI, shell::c(n.ink_soft)).child(tr(what).to_string()),
+                shell::text(theme::night::UI, shell::c(n.ink_soft)).child(what.clone()),
             )),
             Shown::Error(e) => body.child(
                 raised()
@@ -142,7 +149,39 @@ impl Launcher {
             ),
             Shown::Idle => body,
         };
-        let main = match state {
+        body = body.child(
+            div().flex().gap(px(8.)).child(
+                button(
+                    "third-party-open",
+                    if self.third_party.open {
+                        "Close third-party"
+                    } else {
+                        "Third-party service (LittleSkin, Ely.by)"
+                    },
+                    Kind::Secondary,
+                    &t,
+                )
+                .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
+                    if this.third_party.open {
+                        this.third_party.close();
+                    } else {
+                        this.third_party.open = true;
+                        this.third_party.error = None;
+                    }
+                    cx.notify();
+                })),
+            ),
+        );
+        if self.third_party.open {
+            body = body.child(
+                plate(&t)
+                    .flex()
+                    .flex_col()
+                    .p(px(16.))
+                    .child(self.third_party_form(cx, true)),
+            );
+        }
+        let main = match &state {
             Shown::Code(..) => Some(
                 shell::action("owner-open", shell::Action::Main, &t)
                     .child(shell::label(tr("Open link").to_string()))
@@ -167,7 +206,7 @@ impl Launcher {
                 )),
             ),
         };
-        let waiting = matches!(state, Shown::Code(..)).then(|| {
+        let waiting = matches!(&state, Shown::Code(..)).then(|| {
             shell::text(theme::night::CAPTION, shell::c(n.muted))
                 .relative()
                 .child(tr("Waiting for Microsoft… the window goes on by itself.").to_string())
@@ -231,7 +270,7 @@ impl Launcher {
     /// mockup's modals), its Sign in the Account card's white Microsoft button, its code in the
     /// card's inner panel.
     fn glass_owner_screen(
-        &self,
+        &mut self,
         state: Shown,
         configured: bool,
         cx: &mut Context<Self>,
@@ -255,7 +294,7 @@ impl Launcher {
             .w(px(560.))
             .max_w_full()
             .p(px(32.))
-            .child(ui::text(13., FontWeight::MEDIUM, ink::QUIET).child(tr("Microsoft account")))
+            .child(ui::text(13., FontWeight::MEDIUM, ink::QUIET).child(tr("Account")))
             .child(
                 div()
                     .mt(px(8.))
@@ -273,15 +312,15 @@ impl Launcher {
                     .flex_col()
                     .gap(px(8.))
                     .child(ui::text(14., FontWeight::NORMAL, ink::BODY).child(tr(
-                        "Horizon needs a Microsoft account that owns Minecraft: Java Edition, like other launchers.",
+                        "Horizon needs a Microsoft account that owns Minecraft: Java Edition, like other launchers, or a third-party service account (LittleSkin, Ely.by, or any Yggdrasil service).",
                     )))
                     .child(ui::text(14., FontWeight::NORMAL, ink::BODY).child(tr(
-                        "No Minecraft install needed: Horizon downloads it from Mojang for your account.",
-))),
+                        "Java Edition instances play through authlib-injector. Your worlds and settings stay where they are.",
+                    ))),
             );
-        card = match state {
-            Shown::Code(uri, user_code) => card
-                .child(
+        card = match &state {
+            Shown::Code(uri, user_code) => {
+                card.child(
                     panel()
                         .flex()
                         .items_center()
@@ -313,9 +352,11 @@ impl Launcher {
                                 .on_click(CodeAction::CopyCode.click(cx)),
                         ),
                 )
-                .child(account_choice(&t, cx)),
-            Shown::Starting(what) => card
-                .child(panel().child(ui::text(14., FontWeight::NORMAL, ink::BODY).child(tr(what)))),
+                .child(account_choice(&t, cx))
+            }
+            Shown::Starting(what) => card.child(
+                panel().child(ui::text(14., FontWeight::NORMAL, ink::BODY).child(what.clone())),
+            ),
             Shown::Error(e) => card.child(
                 panel().child(
                     ui::text(14., FontWeight::NORMAL, ink::FULL)
@@ -325,7 +366,39 @@ impl Launcher {
             ),
             Shown::Idle => card,
         };
-        let main: Option<AnyElement> = match state {
+        card = card.child(
+            div().flex().mt(px(12.)).child(
+                ui::quiet(
+                    "owner-third-party",
+                    if self.third_party.open {
+                        tr("Hide third-party sign-in")
+                    } else {
+                        tr("Sign in with a third-party account")
+                    },
+                    36.,
+                    &t,
+                )
+                .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
+                    if this.third_party.open {
+                        this.third_party.close();
+                    } else {
+                        this.third_party.open = true;
+                        this.third_party.error = None;
+                    }
+                    cx.notify();
+                })),
+            ),
+        );
+        if self.third_party.open {
+            card = card.child(
+                panel()
+                    .mt(px(4.))
+                    .flex()
+                    .flex_col()
+                    .child(self.third_party_form(cx, true)),
+            );
+        }
+        let main: Option<AnyElement> = match &state {
             Shown::Code(..) => Some(
                 ui::button(
                     "owner-open".into(),
@@ -400,7 +473,7 @@ impl Launcher {
                 .children(main)
                 .child(later),
         );
-        if matches!(state, Shown::Code(..)) {
+        if matches!(&state, Shown::Code(..)) {
             card = card.child(
                 ui::text(13., FontWeight::NORMAL, ink::QUIET)
                     .mt(px(12.))
@@ -434,14 +507,14 @@ impl Launcher {
 }
 
 /// What the sheet shows of the sign-in.
-#[derive(Clone, Copy)]
-enum Shown<'a> {
+#[derive(Clone)]
+enum Shown {
     Idle,
     /// What the sign-in is doing.
-    Starting(&'static str),
+    Starting(String),
     /// The page and the code to enter there.
-    Code(&'a str, &'a str),
-    Error(&'a str),
+    Code(String, String),
+    Error(String),
 }
 
 /// `HORIZON_LAUNCHER_PAGE=sign-in` opens the sheet with a made-up code, for screenshots: nothing

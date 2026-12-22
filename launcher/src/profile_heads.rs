@@ -38,19 +38,22 @@ impl Heads {
     /// Asks for the heads of `accounts`; forgets the others.
     pub fn request(&mut self, accounts: &[account::Account], resources: PathBuf, tx: &Sender<Msg>) {
         self.0
-            .retain(|uuid, _| accounts.iter().any(|a| &a.uuid == uuid));
+            .retain(|key, _| accounts.iter().any(|a| &a.cache_key() == key));
         for account in accounts {
+            // The same UUID may live on two services: the cache key names the account, not its
+            // UUID alone.
+            let key = account.cache_key();
             let url = account.skin.as_ref().map(|s| s.0.clone());
             if self
                 .0
-                .get(&account.uuid)
+                .get(&key)
                 .is_some_and(|h| fresh(h, &url, Instant::now()))
             {
                 continue;
             }
-            let previous = self.0.remove(&account.uuid).and_then(|h| h.face);
+            let previous = self.0.remove(&key).and_then(|h| h.face);
             self.0.insert(
-                account.uuid.clone(),
+                key.clone(),
                 Head {
                     url: url.clone(),
                     pending: true,
@@ -66,7 +69,7 @@ impl Heads {
                     &backend::data_dir().join("profile-heads"),
                     &resources,
                 );
-                let _ = tx.send(Msg::AccountHead(account.uuid, url, face, failed));
+                let _ = tx.send(Msg::AccountHead(key, url, face, failed));
             });
         }
     }
@@ -188,5 +191,42 @@ mod tests {
             &image,
             &heads.0["player"].images.borrow()[&key]
         ));
+    }
+
+    #[test]
+    fn heads_are_keyed_by_cache_key_so_the_same_uuid_on_two_services_stays_apart() {
+        let microsoft = account::Account {
+            uuid: "069a79f444e94726a5befca90e38aaf5".into(),
+            name: "Notch".into(),
+            skin: Some(("https://example.test/ms.png".into(), "classic".into())),
+            cape: None,
+            provider: None,
+        };
+        let mut third = microsoft.clone();
+        third.provider = Some("https://example.test/api".into());
+        let (a, b) = (microsoft.cache_key(), third.cache_key());
+        assert_ne!(a, b);
+        let mut heads = Heads::default();
+        for key in [&a, &b] {
+            heads.0.insert(
+                key.clone(),
+                Head {
+                    url: Some("https://example.test/skin.png".into()),
+                    pending: true,
+                    face: None,
+                    retry_at: None,
+                    images: RefCell::default(),
+                },
+            );
+        }
+        heads.loaded(
+            &b,
+            &Some("https://example.test/skin.png".into()),
+            Some(vec![[1, 2, 3, 255]; 64]),
+            false,
+        );
+        assert!(heads.0[&b].face.is_some());
+        assert!(heads.0[&a].face.is_none());
+        assert_eq!(heads.0.len(), 2);
     }
 }

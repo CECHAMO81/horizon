@@ -44,6 +44,11 @@ pub fn face(skin_png: &[u8]) -> Option<Vec<[u8; 4]>> {
     let skin = image::load_from_memory_with_format(skin_png, image::ImageFormat::Png)
         .ok()?
         .to_rgba8();
+    face_image(&skin)
+}
+
+/// [`face`] on a skin already decoded (already scaled to the 64x64 layout for HD skins).
+pub fn face_image(skin: &image::RgbaImage) -> Option<Vec<[u8; 4]>> {
     if skin.width() < 64 || skin.height() < 32 {
         return None;
     }
@@ -83,8 +88,19 @@ fn profile_pixels(png: &[u8]) -> Option<Vec<[u8; 4]>> {
         image::ImageReader::with_format(std::io::Cursor::new(png), image::ImageFormat::Png)
             .into_dimensions()
             .ok()?;
-    matches!(dimensions, (64, 32 | 64))
-        .then(|| face(png))
+    let (w, h) = dimensions;
+    let normal = matches!((w, h), (64, 32 | 64));
+    // Third-party services (LittleSkin) serve HD skins: whole multiples of the 64x64 or legacy
+    // 64x32 layout. `skins::read_skin` scales them to the layout the head is cut from.
+    let hd = (64..=1024).contains(&w)
+        && w % 64 == 0
+        && (h == w || (w == h.saturating_mul(2) && h <= 512));
+    (normal || hd)
+        .then(|| {
+            crate::skins::read_skin(png)
+                .ok()
+                .and_then(|skin| face_image(&skin))
+        })
         .flatten()
 }
 
@@ -97,6 +113,24 @@ fn https_texture(url: &str) -> Option<String> {
         .or_else(|| url.strip_prefix("http://textures.minecraft.net/texture/"))?;
     (!hash.is_empty() && hash.bytes().all(|b| b.is_ascii_hexdigit()))
         .then(|| format!("https://textures.minecraft.net/texture/{hash}"))
+}
+
+/// A third-party service's texture URL: an http(s) address with a host, fetched as given (the
+/// service chose it when the player signed in; no account token is sent with the request).
+fn service_texture(url: &str) -> Option<String> {
+    let (scheme, rest) = url.split_once("://")?;
+    if !scheme.eq_ignore_ascii_case("https") && !scheme.eq_ignore_ascii_case("http") {
+        return None;
+    }
+    let authority = rest.split('/').next().unwrap_or_default();
+    if authority.is_empty()
+        || authority.contains('@')
+        || url.chars().any(char::is_whitespace)
+        || url.chars().any(char::is_control)
+    {
+        return None;
+    }
+    Some(url.to_owned())
 }
 
 /// The whole skin PNG `profile_face` kept for `url` in `cache`, if it fetched it.
@@ -133,7 +167,7 @@ pub fn profile_face(
         let mut bytes = Vec::new();
         response
             .into_reader()
-            .take(1024 * 1024)
+            .take(4 * 1024 * 1024)
             .read_to_end(&mut bytes)
             .ok()?;
         failed.set(false);
@@ -201,16 +235,28 @@ fn profile_face_with(
 ) -> Option<Vec<[u8; 4]>> {
     use sha1::{Digest, Sha1};
     // An account saved without its skin (signed in before skins were kept, or its profile
-    // answered without one) asks Mojang's session server, which needs no token.
+    // answered without one) asks Mojang's session server, which needs no token. Third-party
+    // accounts ask only their own service (the profile refresh in `check_yggdrasil`).
     let url = account
         .skin
         .as_ref()
         .map(|(url, _)| url.clone())
-        .or_else(|| session_skin(&account.uuid, cache, fetch));
+        .or_else(|| {
+            account
+                .is_microsoft()
+                .then(|| session_skin(&account.uuid, cache, fetch))
+                .flatten()
+        });
     if let Some(url) = &url {
-        // Public Minecraft texture URLs only, fetched over https whatever scheme the session
-        // server answered with; never send credentials to a skin host.
-        if let Some(url) = https_texture(url) {
+        // Microsoft texture URLs are the public textures.minecraft.net ones, fetched over https
+        // whatever scheme the session server answered with; a third-party account's URL comes
+        // from its own service's profile.
+        let texture = if account.is_microsoft() {
+            https_texture(url)
+        } else {
+            service_texture(url)
+        };
+        if let Some(url) = texture {
             let file = cache.join(format!("{:x}.png", Sha1::digest(url.as_bytes())));
             if let Some(face) = std::fs::read(&file)
                 .ok()
@@ -318,6 +364,7 @@ mod tests {
                 "classic".into(),
             )),
             cape: None,
+            provider: None,
         };
         let calls = std::cell::Cell::new(0);
         let fetch = |_: &str| {
@@ -337,7 +384,7 @@ mod tests {
         assert_eq!(calls.get(), 2, "skin changes must not reuse an old image");
         assert!(profile_pixels(&png).is_some());
         let mut oversized = Vec::new();
-        image::RgbaImage::new(128, 64)
+        image::RgbaImage::new(128, 32)
             .write_to(
                 &mut std::io::Cursor::new(&mut oversized),
                 image::ImageFormat::Png,
@@ -386,6 +433,7 @@ mod tests {
             uuid: uuid.into(),
             skin: None,
             cape: None,
+            provider: None,
         };
         // No default skins in `resources`: the face can only be the session's skin.
         let none = dir.join("no-resources");
@@ -436,6 +484,7 @@ mod tests {
                 "classic".into(),
             )),
             cape: None,
+            provider: None,
         };
         let fetch = |url: &str| {
             assert_eq!(url, "https://textures.minecraft.net/texture/abc123");
@@ -474,6 +523,7 @@ mod tests {
                 "classic".into(),
             )),
             cape: None,
+            provider: None,
         };
         let head = profile_face_with(&account, &dir.join("cache"), &dir, &|_| None).unwrap();
         assert_eq!(head[0], [3, 5, 7, 255]);

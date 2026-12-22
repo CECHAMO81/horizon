@@ -54,9 +54,17 @@ const INDEX: [&[&str]; 10] = [
     &[
         "Microsoft account",
         "Sign in with Microsoft",
+        "Third-party account",
+        "Third-party service",
+        "LittleSkin",
+        "Ely.by",
+        "Yggdrasil",
+        "authlib-injector",
         "Sign out",
         "Play as",
         "Skin",
+        "Cape",
+        "Refresh",
     ],
     &[
         "Install new versions automatically",

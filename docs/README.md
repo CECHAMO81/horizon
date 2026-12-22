@@ -101,7 +101,7 @@ To play, use [the launcher](../launcher/README.md); the project site is [playhor
 - [Moving launcher data](launcher-data-location.md): relocating launcher data, worlds, and build caches to another drive.
 - [The launcher's mod browser](mod-browser.md): searching Modrinth and the Horizon registry with compatibility and checksum checks.
 - [Launcher resource preparation](launcher-preparation.md): compiling Java exporter classes into release bundles and verifying assets against `research-lock.json`.
-- [Microsoft account sign-in](microsoft-account.md): OAuth device-code sign-in, online-mode servers, and the ownership gate.
+- [Microsoft account sign-in](microsoft-account.md) and [third-party accounts](third-party-accounts.md): signing players in (Microsoft or Yggdrasil/LittleSkin/Ely.by), joining online-mode servers, the owner gate, OAuth device-code sign-in, and authlib-injector for Java instances.
 - [Nix and NixOS](nix.md): flake packages (server, engine, prepare, client, launcher) and the `services.horizon-server` NixOS module.
 - [Windows allocators](windows-allocators.md): mimalloc defaults, optional `windows-segment-heap`, and manifest validation.
 - [Windows ARM64](windows-arm64.md): building, cross-compiling, and packaging native `aarch64-pc-windows-msvc` binaries.

@@ -76,6 +76,8 @@ pub enum Msg {
     AccountRefreshed(String, u64, crate::account::session::Status),
     AccountProgress(String, u64, crate::account::session::Phase),
     AccountHead(String, Option<String>, Option<Vec<[u8; 4]>>, bool),
+    /// A signed-in account's skin and cape were downloaded (or why not), by cache key.
+    AccountSkin(String, Result<(), String>),
     AccountRemoved(String, u64, Result<bool, String>),
     /// The storage action's notice and a fresh status for the same sign-in.
     #[cfg(target_os = "linux")]

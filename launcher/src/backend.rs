@@ -2880,7 +2880,17 @@ pub fn java_game(
     }
     let version =
         crate::java_launch::resolve(crate::java_launch::read(&file(&start)?)?, &minecraft)?;
-    let jvm_args = split_args(&game.jvm_args);
+    let mut jvm_args = split_args(&game.jvm_args);
+    // A third-party account plays through authlib-injector, as XMCL and other launchers do: the
+    // agent points the game's authlib at the service, and the session below is its token.
+    if let Some(service) = &player.provider {
+        let jar = crate::authlib::jar().map_err(|e| format!("authlib-injector: {e}"))?;
+        log(format!(
+            "Using authlib-injector for {}",
+            crate::yggdrasil::service_label(service)
+        ));
+        jvm_args.extend(crate::authlib::agent_args(&jar, service));
+    }
     fs::create_dir_all(&instance.home).map_err(|e| format!("{}: {e}", instance.home.display()))?;
     crate::java_launch::command(
         &version,
@@ -4049,9 +4059,14 @@ pub fn client_command_in(tag: &str, home: PathBuf) -> Command {
     cmd
 }
 
-/// The game's program: on macOS the one inside the version's Horizon.app, so the Dock and Cmd+Tab
-/// show Horizon's name and icon (game_app.rs); the bare binary elsewhere, or if that fails.
+/// The game's program: `HORIZON_GAME_BIN` when set (a development build, while the selected
+/// version still supplies its prepared resources); else on macOS the one inside the version's
+/// Horizon.app, so the Dock and Cmd+Tab show Horizon's name and icon (game_app.rs); the bare
+/// binary elsewhere, or if that fails.
 pub(crate) fn client_program(tag: &str) -> PathBuf {
+    if let Some(game) = std::env::var_os("HORIZON_GAME_BIN").filter(|g| !g.is_empty()) {
+        return PathBuf::from(game);
+    }
     let dir = version_dir(tag);
     #[cfg(target_os = "macos")]
     match crate::game_app::ensure(&dir) {
@@ -6850,6 +6865,7 @@ mod tests {
             name: "Notch".into(),
             skin: None,
             cape: None,
+            provider: None,
         };
         let secrets = serde_json::from_str(
             r#"{"refresh_token":"r","minecraft_token":"t","minecraft_expires_at":1,"owns":true}"#,

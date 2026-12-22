@@ -279,6 +279,7 @@ fn the_whole_chain() {
                 "slim".into()
             )),
             cape: Some("http://textures.minecraft.net/texture/cape2".into()),
+            provider: None,
         }
     );
     assert_eq!(secrets.minecraft_token, "mc-token");
@@ -357,6 +358,7 @@ fn plain_account(uuid: &str, name: &str) -> Account {
         name: name.into(),
         skin: None,
         cape: None,
+        provider: None,
     }
 }
 
@@ -375,6 +377,7 @@ fn secrets(token: &str, owns: bool) -> Secrets {
         owns,
         // Never answered: Play asks the services, as before the answer was kept.
         owns_checked_at: 0,
+        yggdrasil: None,
     }
 }
 
@@ -449,7 +452,7 @@ fn nowhere() -> PathBuf {
 }
 
 fn kept(store: &MemoryStore) -> Secrets {
-    secrets_in(store, UUID).unwrap()
+    secrets_in(store, &notch()).unwrap()
 }
 
 /// A partner whose renewed token the keychain refuses to keep still gets a
@@ -769,11 +772,11 @@ fn a_no_from_the_services_blocks_at_once() {
     );
     assert_eq!(
         NoOwner::default().to_string(),
-        "Sign in with a Microsoft account that owns Minecraft: Java Edition to play."
+        "Sign in with a Microsoft account that owns Minecraft: Java Edition, or an account on a third-party service, to play."
     );
     assert_eq!(
         NoOwner::default().in_window(),
-        "Sign in with a Microsoft account that owns Minecraft: Java Edition to play. Open Settings and sign in under Account."
+        "Sign in with a Microsoft account that owns Minecraft: Java Edition, or an account on a third-party service, to play. Open Settings and sign in under Account."
     );
 }
 
@@ -1082,6 +1085,7 @@ fn accounts_keep_secrets_in_the_store_only() {
         xuid: None,
         owns: true,
         owns_checked_at: 0,
+        yggdrasil: None,
     };
     accounts.add(&store, account.clone(), &secrets).unwrap();
     assert_eq!(accounts.selected(), Some(&account));
@@ -1329,6 +1333,7 @@ fn session_files_are_private_and_complete() {
         xuid: Some("25".into()),
         owns: true,
         owns_checked_at: 0,
+        yggdrasil: None,
     };
     let path = write_session_file(&dir, &account, &secrets).unwrap();
     let v: Value = serde_json::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
@@ -1441,7 +1446,7 @@ fn the_secrets_file_keeps_sign_ins_across_starts() {
     accounts.add(&store, notch(), &signed_in).unwrap();
     // The next start reads the same file.
     let again = FileStore::new(path.clone());
-    let read = secrets_in(&again, UUID).expect("kept across starts");
+    let read = secrets_in(&again, &notch()).expect("kept across starts");
     assert_eq!(
         (read.minecraft_token, read.refresh_token, read.owns),
         (signed_in.minecraft_token, signed_in.refresh_token, true)
@@ -1717,6 +1722,7 @@ fn statuses_and_has_owner_read_many_accounts_from_the_file() {
             name: (*uuid).to_uppercase(),
             skin: None,
             cape: None,
+            provider: None,
         });
     }
     accounts.selected = Some("c".into());
@@ -1918,7 +1924,7 @@ fn game_mode_keeps_only_the_chosen_account_across_starts_and_renewals() {
         let pass = launch(&ep, Some("test-client"), &store, &mut accounts).unwrap();
         assert!(pass.session.is_some());
         assert_eq!(
-            secrets_in(&store, UUID).unwrap().refresh_token,
+            secrets_in(&store, &notch()).unwrap().refresh_token,
             "ms-refresh-2"
         );
     }
@@ -1932,14 +1938,14 @@ fn game_mode_keeps_only_the_chosen_account_across_starts_and_renewals() {
         .unwrap();
     wallet.set_away(true);
     let game = launcher_with(&wallet, &path);
-    assert_eq!(secrets_in(&game, UUID).unwrap().minecraft_token, "rotated");
+    assert_eq!(secrets_in(&game, &notch()).unwrap().minecraft_token, "rotated");
     assert!(game.choose(UUID, false, &list).is_err());
     wallet.set_away(false);
     let back = launcher_with(&wallet, &path);
     back.choose(UUID, false, &list).unwrap();
     assert!(!path.exists());
     assert_eq!(
-        secrets_in(&wallet.kept, UUID).unwrap().minecraft_token,
+        secrets_in(&wallet.kept, &notch()).unwrap().minecraft_token,
         "rotated"
     );
     remove_secrets_dir(&path);
@@ -2001,7 +2007,7 @@ fn game_mode_skips_only_its_entry_during_a_mixed_wallet_handover() {
     wallet.set_away(true);
     let game = launcher_with(&wallet, &path);
     assert!(accounts.has_owner(&game));
-    assert_eq!(secrets_in(&game, UUID).unwrap().minecraft_token, "chosen");
+    assert_eq!(secrets_in(&game, &notch()).unwrap().minecraft_token, "chosen");
     remove_secrets_dir(&path);
 }
 
@@ -4331,6 +4337,7 @@ fn unexpired_token_returning_401_is_refreshed_and_retried() {
         xuid: Some("xuid-1".into()),
         owns: true,
         owns_checked_at: 0,
+        yggdrasil: None,
     };
     let Check::Owns(got, renewed) =
         check_with(&ep, Some("test-client"), &account, secrets, false, &|_| {})
@@ -4348,6 +4355,238 @@ fn unexpired_token_returning_401_is_refreshed_and_retried() {
         2
     );
 }
+
+/// The signed `textures` property a third-party profile names: a slim skin and a cape.
+fn yggdrasil_textures() -> String {
+    use base64::Engine;
+    base64::engine::general_purpose::STANDARD.encode(
+        r#"{"timestamp":1,"profileId":"069a79f444e94726a5befca90e38aaf5","profileName":"Third","textures":{"SKIN":{"url":"https://skins.example.test/skin/abc","metadata":{"model":"slim"}},"CAPE":{"url":"https://skins.example.test/cape/def"}}}"#,
+    )
+}
+
+/// A local Yggdrasil service: metadata at `/` and one profile at the session server.
+fn yggdrasil_service(uuid: &str) -> String {
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let base = format!("http://{}", listener.local_addr().unwrap());
+    let uuid = uuid.to_owned();
+    let textures = yggdrasil_textures();
+    std::thread::spawn(move || {
+        for stream in listener.incoming() {
+            let Ok(mut stream) = stream else { continue };
+            let mut reader = BufReader::new(stream.try_clone().unwrap());
+            let mut line = String::new();
+            if reader.read_line(&mut line).is_err() {
+                continue;
+            }
+            let path = line.split_whitespace().nth(1).unwrap_or("").to_owned();
+            loop {
+                let mut header = String::new();
+                if reader.read_line(&mut header).is_err() || header.trim().is_empty() {
+                    break;
+                }
+            }
+            let (status, body) = if path.starts_with("/sessionserver/session/minecraft/profile/") {
+                (
+                    200,
+                    json!({
+                        "id": uuid, "name": "Third",
+                        "properties": [{"name": "textures", "value": textures, "signature": "sig"}],
+                    })
+                    .to_string(),
+                )
+            } else if path == "/" {
+                (
+                    200,
+                    json!({
+                        "meta": {"serverName": "Example"},
+                        "skinDomains": ["skins.example.test"],
+                    })
+                    .to_string(),
+                )
+            } else {
+                (404, "{}".to_string())
+            };
+            let _ = write!(
+                stream,
+                "HTTP/1.1 {status} OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                body.len()
+            );
+        }
+    });
+    base
+}
+
+#[test]
+fn a_third_party_account_plays_and_plays_java_edition() {
+    let base = yggdrasil_service(UUID);
+    let store = MemoryStore::default();
+    let account = Account {
+        uuid: UUID.into(),
+        name: "Third".into(),
+        skin: None,
+        cape: None,
+        provider: Some(base.clone()),
+    };
+    let secrets = Secrets {
+        refresh_token: String::new(),
+        sign_in_required: false,
+        minecraft_token: "ygg-token".into(),
+        minecraft_expires_at: now() + 86400,
+        xuid: None,
+        owns: true,
+        owns_checked_at: now(),
+        yggdrasil: Some(YggdrasilSecrets {
+            client_token: "client-token".into(),
+            textures: None,
+            skin_domains: vec!["skins.example.test".into()],
+        }),
+    };
+    store
+        .set(
+            &account.secret_key(),
+            &serde_json::to_string(&secrets).unwrap(),
+        )
+        .unwrap();
+    let mut accounts = Accounts {
+        accounts: vec![account],
+        selected: Some(UUID.into()),
+        ..Accounts::default()
+    };
+    assert!(accounts.has_owner(&store));
+    let pass = launch(&offline(), Some("test-client"), &store, &mut accounts).unwrap();
+    let (account, session) = pass.session.as_ref().unwrap();
+    assert_eq!(account.name, "Third");
+    // The profile's textures become the account's look and the session's signed property.
+    assert_eq!(
+        account.skin,
+        Some(("https://skins.example.test/skin/abc".into(), "slim".into()))
+    );
+    assert_eq!(
+        account.cape.as_deref(),
+        Some("https://skins.example.test/cape/def")
+    );
+    let ygg = session.yggdrasil.as_ref().unwrap();
+    assert_eq!(ygg.skin_domains, ["skins.example.test"]);
+    assert_eq!(
+        ygg.textures.as_ref().unwrap().signature.as_deref(),
+        Some("sig")
+    );
+    // And they reach the game's session file, for its own skin and cape.
+    let dir = std::env::temp_dir().join(format!(
+        "horizon-third-party-session-{}",
+        std::process::id()
+    ));
+    let path = write_session_file(&dir, account, session).unwrap();
+    let v: Value = serde_json::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
+    assert_eq!(v["user_type"], "yggdrasil");
+    assert_eq!(v["service"], base.as_str());
+    assert_eq!(v["client_token"], "client-token");
+    assert_eq!(v["skin_domains"], json!(["skins.example.test"]));
+    assert_eq!(
+        v["textures"]["value"].as_str(),
+        Some(ygg.textures.as_ref().unwrap().value.as_str())
+    );
+    assert_eq!(v["textures"]["signature"].as_str(), Some("sig"));
+    let _ = std::fs::remove_dir_all(&dir);
+    assert!(pass.owner.is_some());
+    let player = java_player_with(&offline(), Some("test-client"), &store, &mut accounts).unwrap();
+    assert_eq!(player.name, "Third");
+    assert_eq!(player.token, "ygg-token");
+    assert_eq!(player.provider.as_deref(), Some(base.as_str()));
+}
+
+#[test]
+fn a_signed_in_third_party_account_keeps_its_owner_answer_offline() {
+    // The service is unreachable, but the account was signed in: it still plays and may download.
+    let store = MemoryStore::default();
+    let account = Account {
+        uuid: UUID.into(),
+        name: "Third".into(),
+        skin: None,
+        cape: None,
+        provider: Some("http://127.0.0.1:9/yggdrasil".into()),
+    };
+    let secrets = Secrets {
+        refresh_token: String::new(),
+        sign_in_required: false,
+        minecraft_token: "ygg-token".into(),
+        minecraft_expires_at: now() + 86400,
+        xuid: None,
+        owns: true,
+        owns_checked_at: now(),
+        yggdrasil: Some(YggdrasilSecrets {
+            client_token: "client-token".into(),
+            textures: None,
+            skin_domains: Vec::new(),
+        }),
+    };
+    store
+        .set(
+            &account.secret_key(),
+            &serde_json::to_string(&secrets).unwrap(),
+        )
+        .unwrap();
+    let mut accounts = Accounts {
+        accounts: vec![account],
+        selected: Some(UUID.into()),
+        ..Accounts::default()
+    };
+    let pass = launch(&offline(), Some("test-client"), &store, &mut accounts).unwrap();
+    assert!(pass.session.is_none());
+    assert_eq!(
+        pass.owner.as_ref().map(|(a, _)| a.name.as_str()),
+        Some("Third")
+    );
+    let player = java_player_with(&offline(), Some("test-client"), &store, &mut accounts).unwrap();
+    assert_eq!(player.name, "Third");
+    assert_eq!(
+        player.provider.as_deref(),
+        Some("http://127.0.0.1:9/yggdrasil")
+    );
+}
+
+#[test]
+fn a_third_party_account_keys_its_secrets_and_labels_by_its_service() {
+    let microsoft = notch();
+    let mut third = notch();
+    third.provider = Some("https://littleskin.cn/api/yggdrasil".into());
+    assert_ne!(microsoft.secret_key(), third.secret_key());
+    assert_ne!(microsoft.cache_key(), third.cache_key());
+    assert!(third.secret_key().starts_with(UUID));
+    assert!(third.cache_key().starts_with(UUID));
+    assert_eq!(third.kind(), "LittleSkin account");
+    assert_eq!(microsoft.kind(), "Microsoft account");
+    let mut tiny = third.clone();
+    tiny.provider = Some("https://authserver.ely.by/api/authlib-injector".into());
+    assert_eq!(tiny.kind(), "Ely.by account");
+    // The same UUID on another service is a separate account, with separate secrets.
+    let store = MemoryStore::default();
+    let mut accounts = Accounts::default();
+    let microsoft_secrets = secrets("mc-token", true);
+    accounts
+        .add(&store, microsoft.clone(), &microsoft_secrets)
+        .unwrap();
+    let third_secrets = Secrets {
+        minecraft_token: "ygg-token".into(),
+        yggdrasil: Some(YggdrasilSecrets {
+            client_token: "client-token".into(),
+            textures: None,
+            skin_domains: Vec::new(),
+        }),
+        ..secrets("ygg-token", true)
+    };
+    accounts.add(&store, third.clone(), &third_secrets).unwrap();
+    assert_eq!(accounts.accounts.len(), 2);
+    assert_eq!(
+        secrets_in(&store, &microsoft).unwrap().minecraft_token,
+        "mc-token"
+    );
+    assert_eq!(
+        secrets_in(&store, &third).unwrap().minecraft_token,
+        "ygg-token"
+    );
+}
+
 
 mod mac_file {
     use super::*;
@@ -4373,7 +4612,7 @@ mod mac_file {
             State::Ready
         );
         assert_eq!(
-            secrets_in(&store, UUID).unwrap().minecraft_token,
+            secrets_in(&store, &notch()).unwrap().minecraft_token,
             "mc-token"
         );
         next.delete(token).unwrap();

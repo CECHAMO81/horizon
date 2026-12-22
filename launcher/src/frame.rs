@@ -1,6 +1,6 @@
 //! The glass look's frame (the mockup's `launcher-app.tsx`): the sidebar plate with the
 //! instances, the launcher's update, Discord and the links; the top bar with the
-//! pages in a glass tab strip, the player, Microsoft sign-in and Settings; and the menus they open.
+//! pages in a glass tab strip, the player, sign-in and Settings; and the menus they open.
 //! Dark appearance only for now (`docs/design-system.md`, "Glass").
 use super::*;
 use crate::glass_ui::{self as ui, white, Tone};
@@ -1008,10 +1008,10 @@ impl Launcher {
 
         let (name, how) = self.who_plays();
         let player = name.clone();
-        let face = self.accounts.selected().map(|a| a.uuid.clone());
+        let face = self.accounts.selected().map(|a| a.cache_key());
         let open = self.account_menu;
-        // Signed out, the chip is only the face: the Sign in with Microsoft button beside it
-        // says it once, and the page tabs keep their room.
+        // Signed out, the chip is only the face: the Sign in button beside it says it once,
+        // and the page tabs keep their room.
         let signed_in = face.is_some() && !tight;
         let chip =
             div()
@@ -1079,7 +1079,8 @@ impl Launcher {
             .child(keyboard(chip, &t))
             .children(self.glass_account_menu(cx));
 
-        // Signing in with Microsoft, while nobody is: the mockup's button.
+        // Signing in, while nobody is: the mockup's button. It opens the owner gate, where
+        // Microsoft and third-party services are both offered.
         let sign_in = self.accounts.selected().is_none().then(|| {
             crate::a11y::control(
                 "topbar-sign-in",
@@ -1096,22 +1097,21 @@ impl Launcher {
                         .bg(white(fill::BUTTON))
                         .hover(|s| s.bg(white(fill::BUTTON_HOVER)))
                         .cursor_pointer()
-                        .child(microsoft::logo(16.))
+                        .child(ui::icon("user", 16., white(ink::FULL)))
                         .when(!tight, |d| {
                             d.child(
-                                ui::text(14., FontWeight::MEDIUM, ink::FULL)
-                                    .child(tr("Sign in with Microsoft")),
+                                ui::text(14., FontWeight::MEDIUM, ink::FULL).child(tr("Sign in")),
                             )
                         })
-                        .when(tight, |d| d.tooltip(ui::tip(tr("Sign in with Microsoft"))))
+                        .when(tight, |d| d.tooltip(ui::tip(tr("Sign in"))))
                         .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
-                            this.start_sign_in();
+                            this.sign_in_to_play();
                             cx.notify();
                         })),
                     &t,
                 ),
                 gpui::Role::Button,
-                tr("Sign in with Microsoft"),
+                tr("Sign in"),
             )
         });
         // Subtle Sponsor link in the top bar so it stays accessible without cluttering Versions.
@@ -1265,6 +1265,7 @@ impl Launcher {
         for (i, row) in self.players().into_iter().enumerate() {
             let chosen = Some(&row.uuid) == now.as_ref();
             let who = row.uuid;
+            let key = row.key;
             let id = SharedString::from(format!("account-pick-{i}"));
             menu = menu.child(keyboard(
                 track_hover(
@@ -1284,7 +1285,7 @@ impl Launcher {
                                 .relative()
                                 .size(px(30.))
                                 .child(self.profile_heads.draw(
-                                    Some(who.as_str()),
+                                    Some(key.as_str()),
                                     30.,
                                     8.,
                                     self.scale,

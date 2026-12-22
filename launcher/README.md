@@ -199,11 +199,12 @@ The opening, then Play ([clip](docs/opening.webm)):
   `play --instance "My Instance"`, using the actual instance name or ID in place of the old
   encoded value.
 - **Accounts and quick switch**: the top bar's account chip opens a menu of the signed-in
-  Microsoft accounts. Picking one plays as it from the next Play; that account must own the game
-  ([Microsoft accounts](#microsoft-accounts)). There are no offline names: the project decided
-  that Horizon plays only with a Microsoft account that owns Minecraft: Java Edition. The
-  Console's Share log takes the account names out of the log. `horizon-launcher account select
-  <name>`.
+  Microsoft and third-party accounts. Picking one plays as it from the next Play; a third-party
+  account plays Java instances through authlib-injector, and online-mode play needs an account
+  that owns the game or a third-party account ([Accounts](#accounts)). There are no offline names:
+  the project decided that Horizon plays only with a Microsoft account that owns Minecraft: Java
+  Edition or a signed-in third-party service account. The Console's Share log takes the account
+  names out of the log. `horizon-launcher account select <name>`.
 - **Appearance** in Settings lets you choose a theme and accent, adjust glass and blur, change
   motion and effects, and set a picture behind Home. Each theme has its own look. The launcher
   copies a custom background (PNG, JPEG or WebP) into its data folder. From the command line use
@@ -456,8 +457,9 @@ The following is a quick overview, not a complete command list. For every CLI co
     horizon-launcher game-args [<line>]             show or set the extra arguments the game starts with
     horizon-launcher update [--check]               Horizon and the launcher
     horizon-launcher logs [--lines N] [--crash|--launcher]     the game's log, its newest crash report or the launcher log
-    horizon-launcher account [list]                 the Microsoft accounts signed in (* = plays)
+    horizon-launcher account [list]                 the accounts signed in (* = plays)
     horizon-launcher account sign-in                sign in in your browser with a code
+    horizon-launcher account sign-in-third-party --service <SERVICE> --username <USERNAME>   sign in with a Yggdrasil service
     horizon-launcher account sign-out <name>
     horizon-launcher account select <name>          play as this account
     horizon-launcher instance [list]                the instances and their game folders (* = Play starts it)
@@ -556,22 +558,28 @@ refuses. Every other command keeps working.
 
 The window, the command line and the MCP server all call the same core, `src/backend.rs`.
 
-## Microsoft accounts
+## Accounts
 
-The launcher starts the game only while a Microsoft account that owns Minecraft: Java Edition is
-signed in, as other launchers do: without one, Play (Home, instances, `horizon-launcher play`, the
-MCP's `play`) says "Sign in with a Microsoft account that owns Minecraft: Java Edition to play"
-and starts nothing. In Settings → Accounts, enter the code at the link shown. **Open link** uses
-your usual browser. For a different account, choose **Open in private window**. If that's unavailable
-or doesn't work, copy or type the link in a private window, another browser or on another device
-and enter the same code. You don't need to sign out of your browser.
-The launcher checks that the account owns the game. It asks again at every
-Play, with the token renewal; with no network the last answer stands, and a "doesn't own" blocks
-at once. The account that plays must own the game itself, and it plays online-mode servers under
-your own name and skin, LAN and offline-mode servers too. The game binary started directly (`horizon-client`,
-`horizon-ctl launch`), the harnesses and the servers don't go through this check. The launcher keeps tokens
-out of logs, command lines and `accounts.json`. The game gets its session in a private file it
-deletes as soon as it has read it.
+The launcher starts the game only while an account that can play is signed in: a Microsoft
+account that owns Minecraft: Java Edition, or a signed-in third-party Yggdrasil service account
+(LittleSkin, Ely.by, or any authlib-injector service; [docs/third-party-accounts.md](../docs/third-party-accounts.md)).
+As other launchers do, without one Play (Home, instances, `horizon-launcher play`, the MCP's
+`play`) says "Sign in with a Microsoft account that owns Minecraft: Java Edition, or an account
+on a third-party service, to play" and starts nothing. Settings → Accounts signs in with Microsoft
+(the launcher shows a code, you enter it at microsoft.com/link, and the launcher checks that the
+account owns the game) or with **Third-party service** (service, username or email and password).
+In Settings → Accounts with Microsoft, **Open link** uses your usual browser. For a different
+account, choose **Open in private window**. If that's unavailable or doesn't work, copy or type
+the link in a private window, another browser or on another device and enter the same code. You
+don't need to sign out of your browser.
+The launcher checks that the account owns the game. It asks the service again at every Play, with
+the token renewal; with no network the last answer stands, and a "doesn't own" blocks at once. The
+account that plays must own the game itself (or be a third-party account), and it plays
+online-mode servers under your own name and skin, LAN and offline-mode servers too. The game
+binary started directly (`horizon-client`, `horizon-ctl launch`), the harnesses and the servers
+don't go through this check. The launcher keeps tokens out of logs, command lines and
+`accounts.json`; for a third-party account, `accounts.json` also keeps its service URL. The game
+gets its session in a private file it deletes as soon as it has read it.
 
 - **Mac** — If your account used Keychain, choose **Sign in again** in Settings → Accounts once
   for each account. Enter your Tailscale token again if you use it. Later updates keep both in
@@ -587,9 +595,13 @@ deletes as soon as it has read it.
   sign-in in the encrypted file until sign-out or **Use keyring**. Other apps running as you can
   read it. See [Steam Deck Game Mode](../docs/microsoft-account.md#steam-deck-game-mode).
 
-Sign-in needs Horizon's own Azure app registration: its client ID is built in from
+Microsoft sign-in needs Horizon's own Azure app registration: its client ID is built in from
 `HORIZON_MSA_CLIENT_ID` (and `HORIZON_MSA_CLIENT_ID` at run time overrides it; empty = not
-configured). How it works: [docs/microsoft-account.md](../docs/microsoft-account.md).
+configured). Third-party sign-in works without it. The native game supports third-party sessions
+only in a game build that accepts `yggdrasil` sessions; upstream 26.4.1 rejects them, so use a
+patched game binary with `HORIZON_GAME_BIN` or import a build
+([docs/third-party-accounts.md](../docs/third-party-accounts.md)). How Microsoft sign-in works:
+[docs/microsoft-account.md](../docs/microsoft-account.md).
 
 ## Logs and crash reports
 

@@ -14,12 +14,27 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
-/// Who plays: the account's name, UUID, Minecraft access token and Xbox user id.
+/// Who plays: the account's name, UUID, Minecraft access token and Xbox user id. `provider` is
+/// the third-party service the account signs in through (`None` for Microsoft), whose authlib
+/// the launcher points at with authlib-injector.
 pub struct Player {
     pub name: String,
     pub uuid: String,
     pub token: String,
     pub xuid: String,
+    pub provider: Option<String>,
+}
+
+impl Player {
+    /// The game's `--userType`: a Microsoft account uses `msa`; a third-party one uses `mojang`,
+    /// the Yggdrasil flow authlib-injector patches.
+    fn user_type(&self) -> &'static str {
+        if self.provider.is_some() {
+            "mojang"
+        } else {
+            "msa"
+        }
+    }
 }
 
 impl std::fmt::Debug for Player {
@@ -383,7 +398,7 @@ pub fn command(version: &Value, launch: &Launch) -> Result<Command, String> {
         ("auth_session", format!("token:{}:{}", p.token, p.uuid)),
         ("auth_xuid", p.xuid.clone()),
         ("clientid", String::new()),
-        ("user_type", "msa".into()),
+        ("user_type", p.user_type().into()),
         ("user_properties", "{}".into()),
         ("version_name", id.to_string()),
         (

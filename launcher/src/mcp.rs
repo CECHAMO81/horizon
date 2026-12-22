@@ -58,8 +58,9 @@ fn session_tools() -> Value {
           "inputSchema": { "type": "object", "properties": { "lines": { "type": "integer", "minimum": 1, "maximum": 2000, "description": "How many lines (default 50)." } } } },
         { "name": "server_stop", "description": "Stop the server started with server cleanly (it saves the world), killing it if it does not stop within 30 seconds.", "inputSchema": none },
         { "name":"play_isolated", "description":"Run an installed Horizon build in a fresh windowless single-player home. Includes native mods compiled into the build. No personal packs, saves or launch commands. Pins game_* to that client for this MCP connection, even after a failed start. Stop with game_quit.", "inputSchema":isolated_schema() },
-        { "name": "account_list", "description": "The Microsoft accounts signed in to the launcher (names and UUIDs, never tokens), which one the game plays as (none = the first), and how a sign-in started with account_sign_in is going. CLI: horizon-launcher account list", "inputSchema": none },
+        { "name": "account_list", "description": "The accounts signed in to the launcher (names, UUIDs, provider, never tokens), which one the game plays as (none = the first), and how a sign-in started with account_sign_in or account_sign_in_third_party is going. CLI: horizon-launcher account list", "inputSchema": none },
         { "name": "account_sign_in", "description": "Start signing in a Microsoft account: returns a link and a code the player enters in their browser. The sign-in finishes in the background; check it with account_list. Only when the player asks to sign in. CLI: horizon-launcher account sign-in", "inputSchema": none },
+        { "name": "account_sign_in_third_party", "description": "Sign in with a third-party Yggdrasil service (LittleSkin, Ely.by, or a base URL). The account plays native Horizon and Minecraft: Java Edition instances (through authlib-injector). CLI: horizon-launcher account sign-in-third-party", "inputSchema": { "type": "object", "properties": { "service": { "type": "string" }, "username": { "type": "string" }, "password": { "type": "string" } }, "required": ["service", "username", "password"] } },
     ])
 }
 
@@ -437,14 +438,14 @@ impl Session {
                 let uuids: Vec<String> = accounts.accounts.iter().map(|a| a.uuid.clone()).collect();
                 let statuses = account::session::statuses(store, &uuids);
                 Ok(serde_json::to_string_pretty(&json!({
-                    "accounts": accounts.accounts.iter().zip(statuses).map(|(a, status)| json!({ "name": a.name, "uuid": a.uuid, "authentication": status })).collect::<Vec<_>>(),
+                    "accounts": accounts.accounts.iter().zip(statuses).map(|(a, status)| json!({ "name": a.name, "uuid": a.uuid, "provider": a.provider, "kind": a.kind(), "authentication": status })).collect::<Vec<_>>(),
                     "plays_as": accounts.selected().map(|a| a.name.clone()),
                     "sign_in_configured": account::client_id().is_some(),
                     // Sign-ins outlast the launcher: in the keychain, or in the secrets file
                     // where it refused them (`secrets_file`: the file holds a sign-in).
                     "keychain": account::no_keychain(&accounts.accounts).is_none(),
                     "secrets_file": account::in_secrets_file(),
-                    // Play needs an account that owns the game (the owner gate).
+                    // Play needs an account that can play (the owner gate).
                     "owner": accounts.has_owner(store),
                     "sign_in": sign_in,
                 }))
@@ -474,6 +475,33 @@ impl Session {
                     SignInState::Done(Err(e)) => Err(e),
                     _ => Err("Microsoft did not answer. Try again.".into()),
                 }
+            }
+            "account_sign_in_third_party"
+            | "account_sign_in_yggdrasil"
+            | "account_sign_in_thirdparty" => {
+                let service = arg_str(args, "service")
+                    .ok_or("service is required")?
+                    .to_string();
+                let username = arg_str(args, "username")
+                    .ok_or("username is required")?
+                    .to_string();
+                let password = arg_str(args, "password")
+                    .ok_or("password is required")?
+                    .to_string();
+                if let Some(old) = self.sign_in.replace(SignIn::start_yggdrasil(
+                    service.clone(),
+                    username.clone(),
+                    password,
+                )) {
+                    old.cancel();
+                }
+                Ok(serde_json::to_string_pretty(&json!({
+                    "state": "starting",
+                    "service": service,
+                    "username": username,
+                    "message": "Third-party sign-in started. Check account_list for the result.",
+                }))
+                .unwrap())
             }
             _ => match cli_tools::all().into_iter().find(|t| t.name == name) {
                 Some(tool) => tool.call(args),
@@ -825,5 +853,88 @@ mod tests {
             reply["result"]["_meta"][horizon_mcp::SERVER_INFO_KEY]["name"],
             "horizon-launcher"
         );
+    }
+
+    fn session() -> Session {
+        Session {
+            server: None,
+            client: None,
+            sign_in: None,
+            game: None,
+            isolated: false,
+        }
+    }
+
+    #[test]
+    fn the_third_party_sign_in_tool_is_advertised_once() {
+        let names: Vec<String> = tools()
+            .iter()
+            .filter_map(|t| t["name"].as_str().map(str::to_owned))
+            .collect();
+        assert_eq!(
+            names
+                .iter()
+                .filter(|n| n.as_str() == "account_sign_in_third_party")
+                .count(),
+            1,
+            "{names:?}"
+        );
+        assert!(
+            !names.iter().any(|n| n == "account_sign_in_yggdrasil"),
+            "only the canonical name is advertised: {names:?}"
+        );
+    }
+
+    #[test]
+    fn every_third_party_sign_in_name_starts_a_sign_in() {
+        for name in [
+            "account_sign_in_yggdrasil",
+            "account_sign_in_third_party",
+            "account_sign_in_thirdparty",
+        ] {
+            let mut s = session();
+            let out = s
+                .call(
+                    name,
+                    &json!({
+                        "service": "http://127.0.0.1:9/yggdrasil",
+                        "username": "player",
+                        "password": "secret",
+                    }),
+                )
+                .unwrap();
+            let reply: Value = serde_json::from_str(&out).unwrap();
+            assert_eq!(reply["state"], "starting", "{name}");
+            assert_eq!(reply["service"], "http://127.0.0.1:9/yggdrasil", "{name}");
+            assert_eq!(reply["username"], "player", "{name}");
+            if let Some(sign_in) = s.sign_in.take() {
+                sign_in.cancel();
+            }
+        }
+    }
+
+    #[test]
+    fn a_third_party_sign_in_names_every_field() {
+        let mut s = session();
+        for (args, missing) in [
+            (
+                json!({"username": "player", "password": "secret"}),
+                "service",
+            ),
+            (
+                json!({"service": "littleskin", "password": "secret"}),
+                "username",
+            ),
+            (
+                json!({"service": "littleskin", "username": "player"}),
+                "password",
+            ),
+        ] {
+            assert_eq!(
+                s.call("account_sign_in_third_party", &args).unwrap_err(),
+                format!("{missing} is required")
+            );
+        }
+        assert!(s.sign_in.is_none());
     }
 }

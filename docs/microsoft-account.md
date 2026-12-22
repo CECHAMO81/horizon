@@ -1,16 +1,20 @@
 # Microsoft account sign-in and online-mode play
 
 Horizon signs players in with their Microsoft account in the launcher and joins online-mode
-(authenticated) servers like vanilla 26.4.1 does. The launcher plays only with an account that owns
-Minecraft: Java Edition ([the owner gate](#the-owner-gate)), as that account, on LAN and
-offline-mode servers too. There are no offline names. This note is the design, the status of each
-part and the required app registration.
+(authenticated) servers like vanilla 26.4.1 does. It also signs in third-party Yggdrasil accounts
+(LittleSkin, Ely.by, any authlib-injector service): see
+[Third-party accounts](third-party-accounts.md). The launcher plays only with an account that can
+play: a Microsoft account that owns Minecraft: Java Edition, or a signed-in third-party account
+([the owner gate](#the-owner-gate)), as that account, on LAN and offline-mode servers too. There
+are no offline names. This note is the design of the Microsoft side, the status of each part and
+the required app registration.
 
 ## App registration
 
 The app registration owner performs these steps. A build without
-the client ID can't sign in, so its launcher can't start the game ("This build of the launcher has
-no Microsoft sign-in"); release builds have it.
+the client ID can't sign in with Microsoft; it can still play with a third-party service account
+("This build of the launcher has no Microsoft sign-in. Sign in with a third-party service account
+instead."); release builds have it.
 
 1. **Azure app registration** (https://portal.azure.com → Microsoft Entra ID → App registrations →
    New registration):
@@ -87,28 +91,34 @@ launcher starts the game only while an account in it owns Java Edition. Offline 
 possible; the launcher just doesn't offer it on its own.
 
 - **Play needs an owner.** Every Play (Home, instances and packs, `horizon-launcher play`,
-  `modpack play`, the MCP's `play`) asks `account::launch` first. It asks the Minecraft services
-  again for each account, the selected one first, until one owns the game: the token renewal
-  (below) if due, then entitlements and profile. Without an owner the game doesn't start and Play
-  says "Sign in with a Microsoft account that owns Minecraft: Java Edition to play", with Sign in.
+  `modpack play`, the MCP's `play`) asks `account::launch` first. It asks the services again for
+  each account, the selected one first, until one can play: for Microsoft, the token renewal
+  (below) if due, then entitlements and profile; for a third-party service, its profile. Without
+  an owner the game doesn't start and Play says "Sign in with a Microsoft account that owns
+  Minecraft: Java Edition, or an account on a third-party service, to play", with Sign in and
+  Third-party service.
 - **The window says it once.** A player without an owner (one who played offline until now) sees
   the gate's screen once when the launcher opens: why Horizon needs the account ("like other
   launchers"), and Sign in, which shows
-  the device code on the same screen. It comes back whenever Play is refused; Not now closes it,
-  and Home keeps a Sign in row (`launcher/src/owner_page.rs`).
+  the device code on the same screen, plus Third-party service for the Yggdrasil form. It comes
+  back whenever Play is refused; Not now closes it, and Home keeps an Account row
+  (`launcher/src/owner_page.rs`).
 - **The answer lives with the tokens.** Each account’s saved sign-in keeps the last answer
   (`owns`), so accounts.json can't say yes. On macOS or where there is no keychain the answer sits in the
   secrets file with the tokens; a player can edit that file, as they can write keychain items with
-  `secret-tool` or Keychain Access. With no network (or a sign-in that can't be renewed) the
-  last answer stands: being offline never blocks a player who passed before, and the game starts
-  without a session, offline. An answer of "doesn't own" (or no profile) blocks at once.
+  `secret-tool` or Keychain Access. A third-party account gets `owns: true` when it signs in or
+  refreshes: being signed in is what makes it playable. With no network (or a sign-in that can't
+  be renewed) the last answer stands: being offline never blocks a player who passed before, and
+  the game starts without a session, offline. An answer of "doesn't own" (or no profile) blocks
+  at once.
 - **The account that plays owns the game.** The game plays as the selected account (else the
-  first), which must own the game itself: another account's ownership doesn't let it play
-  (`account::launch_for_game`). The project decided on 2026-11-09 that Horizon plays only with a
-  Microsoft account that owns Minecraft: Java Edition: the offline names, their skins and capes,
-  and 0.2.58's hidden developer option are gone. Files from older launchers still load; the next
-  save drops them (`offline`, `offline_selected`, `looks` and `skins/` in accounts.json's folder,
-  `dev_offline` in settings.json).
+  first), which must own the game itself (or be a signed-in third-party account): another
+  account's ownership doesn't let it play (`account::launch_for_game`). The project decided on
+  2026-11-09 that Horizon does not play with offline names: their skins and capes and 0.2.58's
+  hidden developer option are gone. Files from older launchers still load; the next save drops
+  them (`offline`, `offline_selected`, `looks` and `skins/` in accounts.json's folder, `dev_offline`
+  in settings.json). Third-party accounts are separate from offline names: they are signed in
+  and verified by their service.
 - **Who isn't affected:** the game binary itself (`horizon-client`, `horizon-ctl launch`, the
   harnesses, CI), the dedicated server and `horizon-server`, the website. There is no bypass flag:
   the launcher's tests use accounts in a memory store (`MemoryStore`, and `HORIZON_NO_KEYCHAIN`
@@ -162,10 +172,12 @@ removes the file entry only after a successful keyring write.
 
 - Windows, Linux and FreeBSD store the Microsoft refresh token, Minecraft access token and expiry,
   and last ownership answer under service `dev.playhorizon.launcher` and the Minecraft UUID.
-  Windows Credential Manager takes at most 2560 bytes per item. Longer secrets use `<uuid>`,
-  `<uuid>.1`, `<uuid>.2`, etc. Linux and FreeBSD use Secret Service (GNOME Keyring, KWallet).
-- macOS uses only the encrypted `account-secrets.json` described below for Microsoft sign-ins and
-  the Tailscale API access token. Ad hoc signatures change with updates, so trying to open old
+  A third-party account also keeps its access token, client token, textures and skin domains,
+  under `<uuid>@<sha1(service)>`. Windows Credential Manager takes at most 2560 bytes per item.
+  Longer secrets use `<uuid>`, `<uuid>.1`, `<uuid>.2`, etc. Linux and FreeBSD use Secret Service
+  (GNOME Keyring, KWallet).
+- macOS uses only the encrypted `account-secrets.json` described below for Microsoft sign-ins,
+  third-party sign-ins and the Tailscale API access token. Ad hoc signatures change with updates, so trying to open old
   Keychain entries could prompt the player again. The launcher leaves those entries untouched,
   including on sign-out. Older versions can still use them. Choose **Sign in again** for each
   listed account and enter the Tailscale token again once. Later updates use the same file.
@@ -181,8 +193,8 @@ removes the file entry only after a successful keyring write.
   Credentials, removes entries they no longer use (`cmdkey /list` in a terminal lists them), and
   signs in again. Removing an entry can sign the app that made it out. The launcher never deletes
   other apps' items.
-- `accounts.json` in the launcher's data folder keeps only public data: UUID, name, skin URL, which
-  account is selected. Never a token.
+- `accounts.json` in the launcher's data folder keeps only public data: UUID, name, skin URL, the
+  service URL for a third-party account, and which account is selected. Never a token.
 - Linux and FreeBSD with no keychain answering (no Secret Service, a locked keychain, #5095): the
   secrets the keychain refuses go to `account-secrets.json` in the launcher's data folder instead,
   readable and writable by the player only (0600 on Unix) and never in plain text: the file is
@@ -274,9 +286,12 @@ Vanilla's launcher passes `--accessToken <token>` on the command line, where eve
 machine can read it in the process list. Horizon keeps it out of argv:
 
 - The launcher writes `session-<random>.json` (mode 0600 on Unix, created new, in the game home's
-  `sessions/` folder) with `{"name", "uuid", "access_token", "user_type": "msa", "xuid"}` and starts
+  `sessions/` folder) with `{"name", "uuid", "access_token", "user_type", "xuid"}` and starts
   the game with `--session-file PATH`. It writes the file last, just before the process starts:
-  preparing a game (building its mods) can take longer than the file lasts.
+  preparing a game (building its mods) can take longer than the file lasts. `user_type` is `msa`
+  for Microsoft and `yggdrasil` for a third-party account; the latter also carries `service`,
+  `client_token`, `textures` and `skin_domains`
+  ([third-party accounts](third-party-accounts.md)).
 - The game reads the file at start and deletes it at once; the token lives only in the game's memory.
   A file older than two minutes is refused (and deleted), so a stale file can't be replayed.
 - Without a session file the game is offline as today (`--name`, offline UUID).
@@ -307,12 +322,15 @@ Vanilla's `ClientHandshakePacketListenerImpl.handleHello`, `Crypt` and authlib's
 4. If `should_authenticate`: `POST` the session service's `join` endpoint
    `{"accessToken", "selectedProfile" (undashed UUID), "serverId": hash}`, the URL taken from the
    services discovery document (`https://discovery.minecraftservices.com/minecraft/client`, fetched
-   once per game). Errors map like authlib's `MinecraftClientHttpException`:
+   once per game); a third-party session uses
+   `<service>/sessionserver/session/minecraft/join` instead, as described in
+   [third-party accounts](third-party-accounts.md). Errors map like authlib's
+   `MinecraftClientHttpException`:
    `ForbiddenOperationException` or 401 → "Failed to log in: Invalid session (Try restarting your
    game and the launcher)", `InsufficientPrivilegesException` → "Multiplayer is disabled…",
    `multiplayer.access.banned` / `FORCED_USERNAME_CHANGE` → "You are banned from playing online",
    5xx or no network → "The authentication servers are currently not reachable…". Without a session
-   the game says "This server is in online mode. Sign in with your Microsoft account in the Horizon
+   the game says "This server is in online mode. Sign in with your account in the Horizon
    launcher to join it." (Vanilla goes on after a failed join on LAN-discovered servers, which then
    refuse the player anyway; Horizon stops at once.)
 5. Send `ServerboundKeyPacket` (the secret and the challenge, each RSA PKCS#1 v1.5 encrypted with

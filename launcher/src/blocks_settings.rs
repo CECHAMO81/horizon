@@ -843,11 +843,17 @@ impl Launcher {
         );
     }
 
-    /// Settings' Microsoft accounts: who is signed in and plays, the sign-in with its code. The
-    /// rows are numbered from 01; returns them and how many there are.
+    /// Settings' accounts: who is signed in and plays, the Microsoft sign-in with its code,
+    /// and the third-party (authlib-injector/Yggdrasil) form. The rows are numbered from 01;
+    /// returns them and how many there are.
     pub(crate) fn account_rows(&mut self, cx: &mut Context<Self>) -> (Div, usize) {
         let t = self.theme;
         let (mut rows, mut n) = self.microsoft_rows(cx);
+        if self.account_skin.is_some() {
+            if let Some(panel) = self.account_skin_panel(cx) {
+                rows = rows.child(panel);
+            }
+        }
         n += 1;
         let (title, detail, action) = self.sign_in_parts(cx);
         rows = rows.child(index_row(
@@ -857,11 +863,22 @@ impl Launcher {
             action,
             &t,
         ));
+        if self.third_party.open {
+            rows = rows.child(
+                plate(&t)
+                    .flex()
+                    .flex_col()
+                    .gap(px(12.))
+                    .p(px(16.))
+                    .mb(px(8.))
+                    .child(self.third_party_form(cx, true)),
+            );
+        }
         (rows, n)
     }
 
-    /// The Microsoft accounts signed in here: each one's head, name and state, Play as,
-    /// Refresh and Sign out.
+    /// The accounts signed in here (Microsoft and third-party): each one's head, name and
+    /// state, Play as, Skin, Refresh and Sign out.
     pub(crate) fn microsoft_rows(&mut self, cx: &mut Context<Self>) -> (Div, usize) {
         let t = self.theme;
         let mut rows = div().flex().flex_col();
@@ -870,6 +887,8 @@ impl Launcher {
         for (i, a) in self.accounts.accounts.clone().into_iter().enumerate() {
             let plays = selected.as_ref() == Some(&a.uuid);
             let uuid = a.uuid.clone();
+            let cache_key = a.cache_key();
+            let skin_key = cache_key.clone();
             let mut actions = div().flex().gap(px(4.));
             // No "Play offline" button: clearing the selection means the first
             // account (see `launch_for_game`), so it played online as that
@@ -886,19 +905,32 @@ impl Launcher {
                     ),
                 );
             }
+            actions = actions.child(
+                button(format!("account-skin-{i}"), "Skin…", Kind::Ghost, &t).on_click(
+                    cx.listener(move |this, _: &ClickEvent, _, cx| {
+                        this.open_account_skin(skin_key.clone());
+                        cx.notify();
+                    }),
+                ),
+            );
             let sign_in_progress = self
                 .sign_in_target
                 .as_ref()
                 .filter(|a| a.uuid == uuid)
                 .and_then(|_| match self.sign_in_state.as_ref() {
-                    Some(SignInState::Starting) => Some("Asking Microsoft…"),
-                    Some(SignInState::Code(_)) => Some("Waiting for browser sign-in…"),
-                    Some(SignInState::Working(phase)) => Some(phase.label()),
+                    Some(SignInState::Starting) => Some(self.sign_in_starting_text()),
+                    Some(SignInState::Code(_)) => {
+                        Some(tr("Waiting for browser sign-in…").to_string())
+                    }
+                    Some(SignInState::Working(phase)) => Some(phase.label().to_string()),
                     _ => None,
                 });
-            let progress = sign_in_progress
-                .or_else(|| self.auth_progress.get(&uuid).map(|phase| phase.label()));
-            let busy = self.auth_busy.contains_key(&uuid) || sign_in_progress.is_some();
+            let progress = sign_in_progress.or_else(|| {
+                self.auth_progress
+                    .get(&uuid)
+                    .map(|phase| phase.label().to_string())
+            });
+            let busy = self.auth_busy.contains_key(&uuid) || progress.is_some();
             let status = self.auth_status.get(&uuid);
             let needs_sign_in =
                 status.is_some_and(|s| s.state == account::session::State::SignInRequired);
@@ -950,20 +982,24 @@ impl Launcher {
                 }))
             });
             n += 1;
+            let kind = a.kind();
             rows = rows.child(account_row(
                 Some(
                     self.profile_heads
-                        .draw(Some(&a.uuid), 32., slot_radius(), self.scale, &t),
+                        .draw(Some(&cache_key), 32., slot_radius(), self.scale, &t),
                 ),
                 a.name.clone(),
                 Some(
                     div()
-                        .child(tr(if plays {
-                            "Microsoft account · plays"
-                        } else {
-                            "Microsoft account"
-                        }))
-                        .child(account_status_line(status, progress, &t))
+                        .child(trf(
+                            if plays {
+                                "{kind} · plays"
+                            } else {
+                                "{kind} · signed in"
+                            },
+                            &[("kind", &kind)],
+                        ))
+                        .child(account_status_line(status, progress.as_deref(), &t))
                         .when(!busy, |row| {
                             row.when_some(status.filter(|s| s.message != s.label()), |row, s| {
                                 row.child(div().child(tr(&s.message).to_string()))
@@ -1036,8 +1072,8 @@ impl Launcher {
         row
     }
 
-    /// Adding a Microsoft account, or signing one in again: what the row is called, what is
-    /// happening (the code to enter, a problem), and its buttons.
+    /// Adding an account, or signing one in again: what the row is called, what is happening
+    /// (the code to enter, a problem), and its buttons.
     pub(crate) fn sign_in_parts(
         &self,
         cx: &mut Context<Self>,
@@ -1045,13 +1081,13 @@ impl Launcher {
         use microsoft::CodeAction;
         let t = self.theme;
         let configured = account::client_id().is_some();
+        let third_party = self.sign_in_third_party.is_some();
         let busy = matches!(
             self.sign_in_state,
             Some(SignInState::Starting | SignInState::Code(_) | SignInState::Working(_))
         );
         let detail = match &self.sign_in_state {
-            _ if !configured => div().child(tr(account::NOT_CONFIGURED)),
-            Some(SignInState::Starting) => div().child(tr("Asking Microsoft…")),
+            Some(SignInState::Starting) => div().child(self.sign_in_starting_text()),
             Some(SignInState::Working(phase)) => div().child(tr(phase.label())),
             Some(SignInState::Code(code)) => div()
                 .flex()
@@ -1101,8 +1137,12 @@ impl Launcher {
             Some(SignInState::Done(Err(e))) => div()
                 .text_color(t.danger)
                 .child(self.sign_in_error(e)),
+            _ if !configured && !third_party => div().child(tr(account::NOT_CONFIGURED)),
+            None if self.third_party.open => div().child(tr(
+                "Sign in with a third-party service account (LittleSkin, Ely.by, or any Yggdrasil service). Java Edition instances play through authlib-injector.",
+            )),
             None if self.accounts.accounts.is_empty() => div().child(tr(
-                "Horizon needs a Microsoft account that owns Minecraft: Java Edition, like other launchers. It also plays online servers with your name and skin.",
+                "Horizon needs a Microsoft account that owns Minecraft: Java Edition, like other launchers, or a third-party service account (LittleSkin, Ely.by, or any Yggdrasil service). It also plays online servers with your name and skin.",
             )),
             None => div().child(tr("Add another account.")),
         };
@@ -1128,9 +1168,7 @@ impl Launcher {
                 .child(div().child(said)),
             _ => detail,
         };
-        let action = if !configured {
-            None
-        } else if matches!(self.sign_in_state, Some(SignInState::Code(_))) {
+        let action = if matches!(self.sign_in_state, Some(SignInState::Code(_))) {
             Some(
                 div()
                     .flex()
@@ -1171,22 +1209,25 @@ impl Launcher {
         } else {
             let target = self.sign_in_target.as_ref().map(|a| a.uuid.clone());
             let targeted = target.is_some();
-            // Re-signing one account names it; adding one is Microsoft's own button.
-            let sign_in = if targeted {
-                button("sign-in", "Sign in again", Kind::Secondary, &t)
-            } else {
-                microsoft::sign_in_button("sign-in", &t)
-            };
-            let mut actions = div().flex().gap(px(4.)).child(sign_in.on_click(cx.listener(
-                move |this, _: &ClickEvent, _, cx| {
-                    if let Some(uuid) = &target {
-                        this.re_sign_in(uuid);
-                    } else {
-                        this.start_sign_in();
-                    }
-                    cx.notify();
-                },
-            )));
+            let mut actions = div().flex().gap(px(4.)).flex_wrap();
+            if configured {
+                // Re-signing one account names it; adding one is Microsoft's own button.
+                let sign_in = if targeted {
+                    button("sign-in", "Sign in again", Kind::Secondary, &t)
+                } else {
+                    microsoft::sign_in_button("sign-in", &t)
+                };
+                actions = actions.child(sign_in.on_click(cx.listener(
+                    move |this, _: &ClickEvent, _, cx| {
+                        if let Some(uuid) = &target {
+                            this.re_sign_in(uuid);
+                        } else {
+                            this.start_sign_in();
+                        }
+                        cx.notify();
+                    },
+                )));
+            }
             if targeted {
                 actions = actions.child(
                     button("sign-in-cancel-target", "Cancel", Kind::Ghost, &t).on_click(
@@ -1197,11 +1238,32 @@ impl Launcher {
                     ),
                 );
             }
+            actions = actions.child(
+                button(
+                    "third-party-open",
+                    if self.third_party.open {
+                        "Close third-party"
+                    } else {
+                        "Third-party service"
+                    },
+                    Kind::Secondary,
+                    &t,
+                )
+                .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
+                    if this.third_party.open {
+                        this.third_party.close();
+                    } else {
+                        this.third_party.open = true;
+                        this.third_party.error = None;
+                    }
+                    cx.notify();
+                })),
+            );
             Some(actions.into_any_element())
         };
         let title = match &self.sign_in_target {
             Some(target) => trf("Sign in again as {name}", &[("name", &target.name)]),
-            None if self.accounts.accounts.is_empty() => tr("Microsoft account").to_owned(),
+            None if self.accounts.accounts.is_empty() => tr("Account").to_owned(),
             None => tr("Another account").to_owned(),
         };
         (title, detail, action)

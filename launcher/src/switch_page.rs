@@ -1,13 +1,15 @@
 //! Who plays: the top bar's quick switch (a menu under the account chip) between the signed-in
-//! Microsoft accounts.
+//! accounts, Microsoft and third-party services alike.
 use super::*;
 
 /// One row in the top-bar account chip menu.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(super) struct AccountMenuRow {
     pub(super) uuid: String,
+    /// The profile head's cache key (`Account::cache_key`): services may share a UUID.
+    pub(super) key: String,
     pub(super) name: String,
-    pub(super) subtitle: &'static str,
+    pub(super) subtitle: String,
     pub(super) needs_sign_in: bool,
 }
 
@@ -24,11 +26,12 @@ pub(super) fn account_menu_rows(
                 .is_some_and(|s| s.state == account::session::State::SignInRequired);
             AccountMenuRow {
                 uuid: a.uuid.clone(),
+                key: a.cache_key(),
                 name: a.name.clone(),
                 subtitle: if needs_sign_in {
-                    tr("Sign in again")
+                    tr("Sign in again").to_string()
                 } else {
-                    tr("Microsoft")
+                    a.kind()
                 },
                 needs_sign_in,
             }
@@ -46,10 +49,17 @@ fn account_menu_subtitle_color(needs_sign_in: bool, t: &Theme) -> Hsla {
 
 impl Launcher {
     /// The chip's two lines: the name that plays, and how.
-    pub(super) fn who_plays(&self) -> (String, &'static str) {
+    pub(super) fn who_plays(&self) -> (String, String) {
         match self.accounts.selected() {
-            Some(a) => (a.name.clone(), tr("Microsoft account")),
-            None => (String::new(), tr("Sign in with Microsoft")),
+            Some(a) => (a.name.clone(), a.kind()),
+            None => (
+                String::new(),
+                if account::client_id().is_some() {
+                    tr("Sign in with Microsoft").to_string()
+                } else {
+                    tr("Not signed in").to_string()
+                },
+            ),
         }
     }
 
@@ -104,6 +114,7 @@ impl Launcher {
         for (i, row) in self.players().into_iter().enumerate() {
             let chosen = Some(&row.uuid) == now.as_ref();
             let who = row.uuid;
+            let key = row.key;
             let subtitle_color = account_menu_subtitle_color(row.needs_sign_in, &t);
             menu = menu.child(
                 div()
@@ -119,7 +130,7 @@ impl Launcher {
                     .hover(move |s| s.bg(t.plate_soft))
                     .child(
                         self.profile_heads
-                            .draw(Some(who.as_str()), 24., 0., self.scale, &t),
+                            .draw(Some(key.as_str()), 24., 0., self.scale, &t),
                     )
                     .child(
                         div()
@@ -180,6 +191,7 @@ mod tests {
             name: name.into(),
             skin: None,
             cape: None,
+            provider: None,
         }
     }
 
@@ -215,7 +227,7 @@ mod tests {
         assert_eq!(rows.len(), 3);
 
         assert!(!rows[0].needs_sign_in);
-        assert_eq!(rows[0].subtitle, tr("Microsoft"));
+        assert_eq!(rows[0].subtitle, tr("Microsoft account"));
         assert_eq!(
             account_menu_subtitle_color(rows[0].needs_sign_in, &t),
             t.muted
@@ -229,10 +241,20 @@ mod tests {
         );
 
         assert!(!rows[2].needs_sign_in);
-        assert_eq!(rows[2].subtitle, tr("Microsoft"));
+        assert_eq!(rows[2].subtitle, tr("Microsoft account"));
         assert_eq!(
             account_menu_subtitle_color(rows[2].needs_sign_in, &t),
             t.muted
         );
+    }
+
+    #[test]
+    fn third_party_accounts_show_their_service_in_the_chip_menu() {
+        let mut little = test_account("44444444444444444444444444444444", "CECHAMO");
+        little.provider = Some("https://littleskin.cn/api/yggdrasil".into());
+        let rows = account_menu_rows(&[little], &HashMap::new());
+        assert_eq!(rows[0].subtitle, "LittleSkin account");
+        assert!(rows[0].key.starts_with("44444444444444444444444444444444-"));
+        assert_ne!(rows[0].key, "44444444444444444444444444444444");
     }
 }

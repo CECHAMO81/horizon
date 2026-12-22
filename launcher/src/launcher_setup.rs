@@ -303,6 +303,10 @@ impl Launcher {
             accounts: Accounts::load(),
             #[cfg(target_os = "linux")]
             storage_note: None,
+            third_party: third_party_page::ThirdParty::new(cx),
+            sign_in_third_party: None,
+            account_skins: skin_preview::AccountSkins::default(),
+            account_skin: None,
             auth_status: HashMap::new(),
             auth_progress: HashMap::new(),
             profile_heads: profile_heads::Heads::default(),
@@ -465,6 +469,7 @@ impl Launcher {
             {
                 this.wardrobe_preview();
             }
+            this.refresh_account_skins();
             // What the game and the launcher kept, if the player allows it and there is a server.
             this.mod_preview_from_env();
             telemetry::send_in_background();
@@ -600,6 +605,7 @@ impl Launcher {
             self.load_auth_statuses(true);
         }
         self.load_profile_heads();
+        self.refresh_account_skins();
         // A Turn off question left open isn't still asked the next time Settings opens.
         self.storage_revoke = None;
         // A Turn off error is read on the visit it shows in: leaving Settings settles it.

@@ -30,10 +30,10 @@ impl Launcher {
         // A signed-in account shows its face (its skin, else its UUID's default).
         let (name, how) = self.who_plays();
         let player = name.clone();
-        let face = self.accounts.selected().map(|a| a.uuid.clone());
+        let face = self.accounts.selected().map(|a| a.cache_key());
         let picture = match face {
-            Some(uuid) => (self.profile_heads)
-                .draw(Some(&uuid), 28., 0., self.scale, &t)
+            Some(key) => (self.profile_heads)
+                .draw(Some(&key), 28., 0., self.scale, &t)
                 .into_any_element(),
             None => div()
                 .flex()

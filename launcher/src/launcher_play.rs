@@ -1241,12 +1241,20 @@ impl Launcher {
 
     pub(crate) fn re_sign_in(&mut self, uuid: &str) {
         if let Some(account) = self.accounts.find(uuid).cloned() {
+            // Third-party accounts sign in again with their service and password, not Microsoft.
+            if let Some(service) = &account.provider {
+                self.third_party.prefill(service, &account.name);
+                self.third_party.open = true;
+                return;
+            }
             self.begin_sign_in(Some(account));
         }
     }
 
     pub(crate) fn begin_sign_in(&mut self, target: Option<account::Account>) {
         self.cancel_sign_in();
+        self.sign_in_third_party = None;
+        self.third_party.close();
         // The code page offers a private window: find the default browser meanwhile.
         std::thread::spawn(|| {
             horizon_launcher::private_window::detected();
@@ -1288,6 +1296,34 @@ impl Launcher {
         self.sign_in_state = None;
         self.sign_in_target = None;
         self.sign_in_restart_failed = None;
+        self.sign_in_third_party = None;
+    }
+
+    /// Starts a third-party sign-in; the owner gate and Settings show the service it is for.
+    pub(crate) fn start_yggdrasil_sign_in(
+        &mut self,
+        service: String,
+        username: String,
+        password: String,
+    ) {
+        self.sign_in_third_party = Some(yggdrasil::service_label(&service));
+        self.sign_in_target = None;
+        if let Some(old) = self
+            .sign_in
+            .replace(SignIn::start_yggdrasil(service, username, password))
+        {
+            old.cancel();
+        }
+        self.sign_in_state = Some(SignInState::Starting);
+    }
+
+    /// What a sign-in under way says: Microsoft asks at its page, a third-party service signs in
+    /// with the password just typed.
+    pub(crate) fn sign_in_starting_text(&self) -> String {
+        match &self.sign_in_third_party {
+            Some(service) => trf("Signing in with {service}…", &[("service", service)]),
+            None => tr("Asking Microsoft…").to_string(),
+        }
     }
 
     pub(crate) fn choose_folder(&mut self, cx: &mut Context<Self>) {
