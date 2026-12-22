@@ -93,6 +93,7 @@ api = sp.run([str(REAL), '--launch-api'], capture_output=True, text=True); (T / 
 tags = {n: version(n, x) for n, x in (('talk', sys.argv[5]), ('real', REAL), ('broken', sys.argv[5]))}
 print('files per version:', sum(len(f) for _, _, f in os.walk(VER / tags['talk'])))
 (H / 'settings.json').write_text(json.dumps({'instance_versions_migrated': True, 'native_consents_migrated': True, 'ping_notice_seen': True, 'ping_off': True, 'welcomed': True, 'owner_notice_seen': True, 'install_new_versions': False}))
+print(cli('data', 'deny', 'all').strip()[-200:])  # answers the first start's question
 for n, t in tags.items(): print(cli('instance', 'create', n).strip()[-80:], '|', cli('instance', 'version', n, t).strip()[-80:])
 
 def started(win, name):
