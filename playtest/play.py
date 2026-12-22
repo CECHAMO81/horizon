@@ -57,10 +57,10 @@ class Window:
         if not self.h: shot('no-window'); raise SystemExit(f'the launcher opened no window; exit {self.p.poll()}; {windows()}')
         u.MoveWindow(self.h, 0, 0, 1200, 800, True); u.SetForegroundWindow(self.h); time.sleep(6)
     def at(self, x, y):
-        p = w.POINT(x, y); u.ClientToScreen(self.h, c.byref(p)); return p.x, p.y
+        r = w.RECT(); u.GetWindowRect(self.h, c.byref(r)); return r.left + x, r.top + y  # the title bar is drawn by the launcher
     def click(self, x, y):
         u.SetForegroundWindow(self.h); u.SetCursorPos(*self.at(x, y)); time.sleep(.3); u.mouse_event(2, 0, 0, 0, 0); time.sleep(.08); u.mouse_event(4, 0, 0, 0, 0)
-    def play(self): self.click(203, 328)
+    def play(self): self.click(213, 360)
     def lag(self):
         """How long the window takes to answer a message, in ms (5000 = it didn't)."""
         t, r = time.perf_counter(), c.c_size_t(); u.SendMessageTimeoutW(self.h, 0, 0, 0, 2, 5000, c.byref(r)); return (time.perf_counter() - t) * 1000
