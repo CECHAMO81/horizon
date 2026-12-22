@@ -1,0 +1,48 @@
+name: play test (windows)
+# A one-off check of the launcher's Play button on Windows, from a test branch; deleted afterwards. No game files are downloaded.
+on:
+  push:
+    branches: ['testbox/play-windows-0.2.112']
+permissions:
+  contents: read
+  actions: read
+jobs:
+  play:
+    runs-on: windows-latest
+    timeout-minutes: 25
+    env:
+      GH_TOKEN: ${{ github.token }}
+      GAME_REVISION: c666da0ce8ba97d5542e9d321d40f9df10455e29
+      GAME_TAG: nightly-2026-12-20-c666da0
+    defaults:
+      run:
+        shell: pwsh
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          sparse-checkout: playtest
+          sparse-checkout-cone-mode: false
+      - name: The launcher build and the public Nightly
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $run = (Get-Content playtest/launcher-run.txt).Trim()
+          gh run download $run -R $env:GITHUB_REPOSITORY -n horizon-launcher-windows-x64.zip -D dl
+          Expand-Archive dl/horizon-launcher-windows-x64.zip launcher
+          Invoke-WebRequest "https://dl.playhorizon.dev/$env:GAME_TAG/horizon-windows-x64.zip" -OutFile dl/game.zip
+          Expand-Archive dl/game.zip game
+          Get-ChildItem launcher, game -Depth 1 | Select-Object FullName, Length
+          Get-FileHash dl/*.zip, launcher/*.exe | Format-List
+          rustc -O -o standin.exe playtest/standin.rs
+          pip install --quiet pillow==11.3.0
+          Set-DisplayResolution -Width 1920 -Height 1080 -Force
+      - name: Play
+        run: |
+          $game = (Get-ChildItem game -Recurse -Filter horizon-client.exe | Select-Object -First 1).Directory.FullName
+          python playtest/play.py launcher/horizon-launcher.exe $game "$game/horizon-client.exe" out standin.exe
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: always()
+        with:
+          name: play-windows
+          path: out/
+          retention-days: 3
