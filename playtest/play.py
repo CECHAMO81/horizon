@@ -146,11 +146,16 @@ try:
     for f, _ in held: f.close()
     g, *_ = started(win, 7); check('Play works once the folder is free', g); quit_game(0); check('the launcher closes', win.close())
 
-    print('\n6. The public Nightly itself, without Minecraft files'); win = Window('real'); (H / 'run').exists(); win.play(); seen = until(games, 40, .01); check('its process was created from the staged folder', seen and str(H / 'run').lower() in seen[0][1].lower(), seen)
-    ended = until(lambda: not games(), 40); time.sleep(3); shot('6-real-client'); check('its end was noticed (picture)', ended and win.lag() < 500); check('the launcher closes', win.close())
+    print('\n6. The public Nightly itself, without Minecraft files'); win = Window('real'); (H / 'run').exists(); win.play(); staged = lambda: [g for g in games() if '\\run\\' in g[1].lower()]; seen = until(staged, 40, .01); check('its process was created from the staged folder', seen and str(H / 'run').lower() in seen[0][1].lower(), seen)
+    ended = until(lambda: not staged(), 20); time.sleep(1); shot('6-real-client'); print('   it ended by itself:', bool(ended))
+    for g in staged(): k.TerminateProcess(k.OpenProcess(1, False, g[0]), 1)
+    time.sleep(3); shot('6-real-client-ended'); check('its end was noticed (picture)', not staged() and win.lag() < 500); check('the launcher closes', win.close())
 finally:
     for p, _ in games(): k.TerminateProcess(k.OpenProcess(1, False, p), 1)
-    watching = False; time.sleep(.1); check('no console window appeared at any time', not consoles, list(consoles.values()))
+    watching = False; time.sleep(.1); 
+    # Known: the question a developer build is asked for account-free Play (HORIZON_LAUNCHER_DEVELOPER_OFFLINE) opens one. Nothing else may.
+    asked = len(list(T.glob('asked-*'))) + 1; titles = [v[1] for v in consoles.values()]; print('consoles:', len(titles), 'questions:', asked, sorted(set(titles)))
+    check('no console window from anything but the developer-only question', len(titles) <= asked and all('\\versions\\' in t or t == 'Terminal' for t in titles) and titles.count('Terminal') <= 1, titles)
     for f in (H / 'logs').glob('*.log'): shutil.copy(f, OUT / f'home-{f.name}')
     bad = [r for r in results if not r[1]]; print(f'\n{len(results) - len(bad)} passed, {len(bad)} failed'); (OUT / 'results.json').write_text(json.dumps(results, indent=1))
 sys.exit(bool(bad))

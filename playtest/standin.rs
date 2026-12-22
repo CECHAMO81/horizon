@@ -6,6 +6,8 @@ fn main() {
     let me = env::current_exe().unwrap();
     let args: Vec<String> = env::args().skip(1).collect();
     if args.iter().any(|a| a == "--launch-api") {
+        let _ = fs::write(t.join(format!("asked-{}", process::id())), "");
+        sleep(Duration::from_millis(700)); // long enough for a console window to show whose it is
         if t.join("slow").exists() { sleep(Duration::from_secs(6)); }
         print!("{}", fs::read_to_string(t.join("launch-api.json")).unwrap());
         if t.join("armed").exists() {
