@@ -116,6 +116,10 @@ jobs:
             asset: horizon-linux-x86_64.tar.gz
             exe: ''
             rustflags: ''
+            # A hosted Linux runner has 16 GB: the single codegen unit release profile ran it out
+            # of memory mid-build. Splitting codegen units keeps thin LTO and fits the runner.
+            codegen_units: 16
+            cargo_jobs: 2
           - name: windows
             os: windows-latest
             dir: horizon-windows-x64
@@ -124,6 +128,8 @@ jobs:
             setup_asset: horizon-launcher-setup-windows-x64.zip
             exe: .exe
             rustflags: -C target-feature=+crt-static
+            codegen_units: 1
+            cargo_jobs: 4
     runs-on: ${{ matrix.os }}
     timeout-minutes: 120
     env:
@@ -168,6 +174,8 @@ jobs:
         env:
           # The release's version, built in (horizon_core::release): --version and user agents.
           HORIZON_VERSION: ${{ needs.prepare.outputs.game_version }}
+          CARGO_PROFILE_RELEASE_CODEGEN_UNITS: ${{ matrix.codegen_units }}
+          CARGO_BUILD_JOBS: ${{ matrix.cargo_jobs }}
         run: >-
           cargo build --release --locked
           -p horizon-official --bin horizon-official
