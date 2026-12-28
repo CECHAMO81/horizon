@@ -706,6 +706,15 @@ impl HudAtlas {
         for i in 0..SKIN_SLOTS {
             images.push((format!("horizon/skin{i}"), 64, 64, Vec::new()));
         }
+        // Downloaded HD capes (game/network/remote/skins.rs), at their native resolution.
+        for i in 0..HD_CAPE_SLOTS {
+            images.push((
+                format!("horizon/hdcape{i}"),
+                HD_CAPE_WIDTH,
+                HD_CAPE_HEIGHT,
+                Vec::new(),
+            ));
+        }
         for i in 0..TRIM_SLOTS {
             images.push((format!("horizon/trim{i}"), trim.0, trim.1, Vec::new()));
         }

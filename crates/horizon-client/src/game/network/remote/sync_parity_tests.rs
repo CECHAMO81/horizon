@@ -589,7 +589,14 @@ fn empty_reconfiguration_then_login() {
         }))
         .unwrap();
         game.player.as_mut().unwrap().health.animate_hurt();
-        game.store_skin("skins/test".into(), vec![255; 64 * 64 * 4]);
+        game.store_skin(
+            "skins/test".into(),
+            horizon_client::skins::Texture {
+                width: 64,
+                height: 64,
+                rgba: vec![255; 64 * 64 * 4],
+            },
+        );
         let r = game.remote.as_mut().unwrap();
         r.skin_textures.insert(
             42,

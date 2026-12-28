@@ -36,12 +36,14 @@ fn a_processor_is_asked_on_a_guest_sized_stack() {
     let mut d = Downloader::new(root.clone());
     d.fetch = |_| {
         let mut png = Vec::new();
-        let mut encoder = png::Encoder::new(&mut png, 128, 128);
+        // Not a whole multiple of 64x64: HD skins are scaled before processors, so this
+        // one reaches the processor registered above.
+        let mut encoder = png::Encoder::new(&mut png, 96, 96);
         encoder.set_color(png::ColorType::Rgba);
         encoder
             .write_header()
             .unwrap()
-            .write_image_data(&[255; 128 * 128 * 4])
+            .write_image_data(&[255; 96 * 96 * 4])
             .unwrap();
         Some(png)
     };

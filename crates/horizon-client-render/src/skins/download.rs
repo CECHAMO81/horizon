@@ -5,14 +5,14 @@
 pub struct Downloader {
     root: std::path::PathBuf,
     states: std::collections::HashMap<(Kind, String), Download>,
-    done: std::sync::mpsc::Receiver<((Kind, String), Option<Vec<u8>>)>,
-    send: std::sync::mpsc::Sender<((Kind, String), Option<Vec<u8>>)>,
-    ready: Vec<(String, Vec<u8>)>,
+    done: std::sync::mpsc::Receiver<((Kind, String), Option<Texture>)>,
+    send: std::sync::mpsc::Sender<((Kind, String), Option<Texture>)>,
+    ready: Vec<(String, Texture)>,
     /// Locations already in `ready`, so `again` does not double-queue.
     queued: std::collections::HashSet<String>,
     /// Decoded skin images by location, kept so a skin evicted from the
     /// atlas uploads again (`again`); the disk cache backs anything dropped.
-    images: std::collections::HashMap<String, Vec<u8>>,
+    images: std::collections::HashMap<String, Texture>,
     image_order: std::collections::VecDeque<String>,
     /// Skins and capes drawn from the atlas since `take_drawn`.
     drawn: std::collections::HashSet<String>,
@@ -43,11 +43,11 @@ pub struct Downloader {
 /// `in_flight` is given back and the texture is retried after the wait, where an answer that never
 /// came kept the key `Pending` for good and, with the bound, the place taken for the session.
 struct Answer {
-    send: std::sync::mpsc::Sender<((Kind, String), Option<Vec<u8>>)>,
+    send: std::sync::mpsc::Sender<((Kind, String), Option<Texture>)>,
     key: Option<(Kind, String)>,
 }
 impl Answer {
-    fn give(&mut self, image: Option<Vec<u8>>) {
+    fn give(&mut self, image: Option<Texture>) {
         if let Some(key) = self.key.take() {
             let _ = self.send.send((key, image));
         }
@@ -85,7 +85,14 @@ impl Downloader {
     /// Queue the launcher's already decoded offline skin for the next atlas upload.
     pub fn queue_offline_skin(&mut self, rgba: &[u8]) {
         if !self.queued.contains(OFFLINE_SKIN_LOCATION) {
-            self.queue(OFFLINE_SKIN_LOCATION.into(), rgba.to_vec());
+            self.queue(
+                OFFLINE_SKIN_LOCATION.into(),
+                Texture {
+                    width: 64,
+                    height: 64,
+                    rgba: rgba.to_vec(),
+                },
+            );
         }
     }
 
@@ -93,12 +100,19 @@ impl Downloader {
     /// still in memory (3D skin layers builds its geometry from it, and the
     /// disk cache backs whatever was dropped).
     pub fn image(&self, location: &str) -> Option<&[u8]> {
-        self.images.get(location).map(Vec::as_slice)
+        self.images.get(location).map(|t| t.rgba.as_slice())
     }
     /// Keeps a decoded image under `location` for the images read back later
     /// (a launcher's offline skin, which skips `queue`).
     pub fn remember_image(&mut self, location: &str, rgba: &[u8]) {
-        self.remember(location.to_owned(), rgba.to_vec());
+        self.remember(
+            location.to_owned(),
+            Texture {
+                width: 64,
+                height: 64,
+                rgba: rgba.to_vec(),
+            },
+        );
     }
     pub fn new(root: std::path::PathBuf) -> Self {
         let (send, done) = std::sync::mpsc::channel();
@@ -162,7 +176,14 @@ impl Downloader {
             .and_then(|(w, h, rgba)| resample_64(w, h, &rgba));
         let state = match image {
             Some(rgba) => {
-                self.queue(location.to_owned(), rgba);
+                self.queue(
+                    location.to_owned(),
+                    Texture {
+                        width: 64,
+                        height: 64,
+                        rgba,
+                    },
+                );
                 Download::Ready
             }
             None => Download::Failed,
@@ -212,10 +233,10 @@ impl Downloader {
         while let Ok((key, image)) = self.done.try_recv() {
             self.in_flight = self.in_flight.saturating_sub(1);
             let state = match image {
-                Some(rgba) => {
+                Some(texture) => {
                     match key.0 {
-                        Kind::Skin => self.queue(skin_location(&key.1), rgba),
-                        Kind::Cape => self.queue(cape_location(&key.1), rgba),
+                        Kind::Skin => self.queue(skin_location(&key.1), texture),
+                        Kind::Cape => self.queue(cape_location(&key.1), texture),
                         Kind::Elytra => {}
                     }
                     self.failed.remove(&key);
@@ -283,17 +304,25 @@ impl Downloader {
         digest: &str,
         url: &str,
         fetch: impl FnOnce(&str) -> Option<Vec<u8>>,
-    ) -> Option<Vec<u8>> {
+    ) -> Option<Texture> {
         let file = root
             .join(if digest.len() > 2 { &digest[..2] } else { "xx" })
             .join(digest);
-        let decode = |bytes: &[u8]| -> Option<Vec<u8>> {
+        let decode = |bytes: &[u8]| -> Option<Texture> {
             let exact_skin = kind == Kind::Skin && !has_skin_processors();
             let (w, h, rgba) = decode_checked(bytes, exact_skin).ok()?;
             match kind {
-                Kind::Skin => process_skin(w, h, &rgba),
+                Kind::Skin => process_skin(w, h, &rgba).map(|rgba| Texture {
+                    width: 64,
+                    height: 64,
+                    rgba,
+                }),
                 Kind::Cape => process_cape(w, h, &rgba),
-                Kind::Elytra => Some(rgba),
+                Kind::Elytra => Some(Texture {
+                    width: w,
+                    height: h,
+                    rgba,
+                }),
             }
         };
         if let Some(image) = std::fs::read(&file).ok().and_then(|b| decode(&b)) {
@@ -306,7 +335,7 @@ impl Downloader {
         Some(image)
     }
     /// Keeps a decoded skin for `again`, dropping the oldest past the bound.
-    fn remember(&mut self, location: String, rgba: Vec<u8>) {
+    fn remember(&mut self, location: String, texture: Texture) {
         if !self.images.contains_key(&location) {
             self.image_order.push_back(location.clone());
             while self.image_order.len() > MAX_SKIN_IMAGES
@@ -315,14 +344,14 @@ impl Downloader {
                 self.images.remove(&old);
             }
         }
-        self.images.insert(location, rgba);
+        self.images.insert(location, texture);
     }
     /// An image off to the atlas: remembered for `again` and marked queued
     /// so nothing uploads the same location twice.
-    fn queue(&mut self, location: String, rgba: Vec<u8>) {
-        self.remember(location.clone(), rgba.clone());
+    fn queue(&mut self, location: String, texture: Texture) {
+        self.remember(location.clone(), texture.clone());
         self.queued.insert(location.clone());
-        self.ready.push((location, rgba));
+        self.ready.push((location, texture));
     }
     /// A new frame, with room in the atlas for this many more skins (`SkinSlots::room`): the
     /// ones past it wait without their images being read and copied to find no slot.
@@ -348,14 +377,13 @@ impl Downloader {
             self.room -= 1;
             return true;
         }
-        let (kind, digest, process): (_, _, fn(u32, u32, &[u8]) -> Option<Vec<u8>>) =
-            if let Some(digest) = location.strip_prefix("skins/") {
-                (Kind::Skin, digest, process_skin)
-            } else if let Some(digest) = location.strip_prefix("capes/") {
-                (Kind::Cape, digest, process_cape)
-            } else {
-                return false;
-            };
+        let (kind, digest): (_, &str) = if let Some(digest) = location.strip_prefix("skins/") {
+            (Kind::Skin, digest)
+        } else if let Some(digest) = location.strip_prefix("capes/") {
+            (Kind::Cape, digest)
+        } else {
+            return false;
+        };
         let image = self.images.get(location).cloned().or_else(|| {
             let file = self
                 .root
@@ -363,7 +391,15 @@ impl Downloader {
                 .join(digest);
             let exact_skin = kind == Kind::Skin && !has_skin_processors();
             let (w, h, rgba) = decode_checked(&std::fs::read(&file).ok()?, exact_skin).ok()?;
-            process(w, h, &rgba)
+            if kind == Kind::Skin {
+                process_skin(w, h, &rgba).map(|rgba| Texture {
+                    width: 64,
+                    height: 64,
+                    rgba,
+                })
+            } else {
+                process_cape(w, h, &rgba)
+            }
         });
         let Some(image) = image else {
             // A processor that took this skin refuses it now, or the cached body is gone: the next
@@ -394,8 +430,8 @@ impl Downloader {
             self.states.remove(&key);
         }
     }
-    /// Skins that finished since the last call: texture id and 64x64 RGBA.
-    pub fn take_ready(&mut self) -> Vec<(String, Vec<u8>)> {
+    /// Skins and capes that finished since the last call: texture id and pixels.
+    pub fn take_ready(&mut self) -> Vec<(String, Texture)> {
         for (location, _) in &self.ready {
             self.queued.remove(location);
         }

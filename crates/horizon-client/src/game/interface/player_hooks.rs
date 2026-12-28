@@ -161,7 +161,14 @@ impl SpriteStore for HookStore<'_, '_> {
 
     fn put(&mut self, id: u64, rgba: Vec<u8>) {
         let at = location(id, &mut [0; 22]).to_owned();
-        self.0.store_skin(at, rgba);
+        self.0.store_skin(
+            at,
+            horizon_client::skins::Texture {
+                width: 64,
+                height: 64,
+                rgba,
+            },
+        );
     }
 }
 

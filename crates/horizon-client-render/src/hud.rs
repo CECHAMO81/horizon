@@ -313,6 +313,14 @@ pub const MOD_IMAGE_SIZE: u32 = 1024;
 /// builds its decorations out of player heads shows hundreds at once, so
 /// skins also take the map slots no map has taken yet ([`HudAtlas::skin_slot`]).
 pub const SKIN_SLOTS: usize = 128;
+/// The largest cape kept at its own resolution in the atlas: 16× the 64x32
+/// layout. A whole multiple larger than this is area-averaged down to it.
+pub const HD_CAPE_WIDTH: u32 = 1024;
+pub const HD_CAPE_HEIGHT: u32 = 512;
+/// Atlas slots for HD capes (`capes/<sha1>`): each holds one picture up to
+/// 1024x512 at native resolution. Vanilla registers a texture per cape; a
+/// busy server shows a handful of HD capes at once.
+pub const HD_CAPE_SLOTS: usize = 4;
 /// The 64x64 skins one 128x128 map slot holds.
 pub const SKINS_PER_MAP_SLOT: usize = 4;
 /// Reused by the visible rows of the classic world selector.

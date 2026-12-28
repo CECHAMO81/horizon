@@ -288,7 +288,9 @@ pub(super) fn login_once(
             }
         };
         if let Some(account) = auth {
-            crate::auth::warm_session();
+            if account.user_type != "yggdrasil" {
+                crate::auth::warm_session();
+            }
             // Once: a login made again joins with the key it is shown.
             if !lan && asked.is_none() && *rate_limit_waits == 0 {
                 early_join = server_version::take_key(address)

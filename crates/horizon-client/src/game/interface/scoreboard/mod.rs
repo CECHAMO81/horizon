@@ -1166,10 +1166,11 @@ impl Game<'_> {
             let mut downloads = self.skin_downloads.borrow_mut();
             (downloads.take_ready(), downloads.take_drawn())
         };
-        self.skin_slots.next_frame(drawn);
+        self.skin_slots.next_frame(drawn.clone());
+        self.hd_cape_slots.next_frame(drawn);
         self.lend_map_slots();
-        for (location, rgba) in ready {
-            self.store_skin(location, rgba);
+        for (location, texture) in ready {
+            self.store_skin(location, texture);
         }
         let room = self.skin_slots.room();
         self.skin_downloads.borrow_mut().set_room(room);

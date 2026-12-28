@@ -1,8 +1,10 @@
-//! The Microsoft account the launcher signed in, handed over in a session
-//! file (docs/microsoft-account.md), and the Minecraft services call
-//! online-mode servers need: authlib's MinecraftServicesSessionService.joinServer
-//! through the services discovery document. The access token stays in this
-//! process's memory: it is never logged, printed or written anywhere.
+//! The account the launcher signed in, handed over in a session file
+//! (docs/microsoft-account.md for Microsoft, docs/third-party-accounts.md for
+//! Yggdrasil), and the session service call online-mode servers need:
+//! authlib's MinecraftServicesSessionService.joinServer through the services
+//! discovery document, or the third-party service's own join endpoint. The
+//! access token stays in this process's memory: it is never logged, printed or
+//! written anywhere.
 use std::{
     path::Path,
     sync::{Arc, Mutex, OnceLock, TryLockError},
@@ -14,13 +16,19 @@ pub const DEFAULT_DISCOVERY: &str = "https://discovery.minecraftservices.com/min
 /// A session file older than this is refused: it can't be replayed later.
 const MAX_SESSION_FILE_AGE: Duration = Duration::from_secs(120);
 
-/// A signed-in account (vanilla's User with type msa).
+/// A signed-in account: vanilla's User with type `msa`, or a third-party Yggdrasil account with
+/// type `yggdrasil`.
 #[derive(Clone)]
 pub struct AuthSession {
     pub name: String,
     pub uuid: u128,
     pub xuid: Option<String>,
     access_token: String,
+    pub user_type: String,
+    pub client_token: Option<String>,
+    pub service: Option<String>,
+    pub skin_domains: Vec<String>,
+    pub textures: Option<(String, Option<String>)>,
 }
 impl std::fmt::Debug for AuthSession {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
@@ -48,13 +56,19 @@ impl AuthSession {
             uuid,
             xuid: None,
             access_token: access_token.to_owned(),
+            user_type: "msa".to_owned(),
+            client_token: None,
+            service: None,
+            skin_domains: Vec::new(),
+            textures: None,
         }
     }
 
     pub fn access_token(&self) -> &str {
         &self.access_token
     }
-    /// The session file's JSON: {"name", "uuid", "access_token", "user_type": "msa", "xuid"}.
+    /// The session file's JSON: {"name", "uuid", "access_token", "user_type", "xuid"}, plus
+    /// `service`, `client_token`, `textures` and `skin_domains` for a third-party account.
     pub fn parse(text: &str) -> Result<Self, String> {
         let v: serde_json::Value =
             serde_json::from_str(text).map_err(|_| "the session is not valid JSON")?;
@@ -69,14 +83,37 @@ impl AuthSession {
         let access_token = field("access_token")
             .filter(|t| !t.is_empty())
             .ok_or("the session has no access token")?;
-        if field("user_type").is_some_and(|t| t != "msa") {
-            return Err("the session is not a Microsoft account session".into());
+        let user_type = field("user_type").unwrap_or("msa");
+        if user_type != "msa" && user_type != "yggdrasil" {
+            return Err("the session is not a supported account session".into());
         }
+        let skin_domains = v
+            .get("skin_domains")
+            .and_then(|s| s.as_array())
+            .map(|arr| {
+                arr.iter()
+                    .filter_map(|x| x.as_str().map(str::to_owned))
+                    .collect()
+            })
+            .unwrap_or_default();
+        let textures = v.get("textures").and_then(|t| {
+            let val = t.get("value")?.as_str()?.to_owned();
+            let sig = t
+                .get("signature")
+                .and_then(|s| s.as_str())
+                .map(str::to_owned);
+            Some((val, sig))
+        });
         Ok(Self {
             name: name.to_owned(),
             uuid,
             xuid: field("xuid").map(str::to_owned),
             access_token: access_token.to_owned(),
+            user_type: user_type.to_owned(),
+            client_token: field("client_token").map(str::to_owned),
+            service: field("service").map(str::to_owned),
+            skin_domains,
+            textures,
         })
     }
     /// Read the session file the launcher wrote and delete it at once. It
@@ -404,6 +441,9 @@ pub fn endpoint(doc: &serde_json::Value, service: &str, name: &str) -> Option<St
 /// to no actions, as vanilla does. Blocks: call it off the main thread.
 pub fn fetch_account_status(session: &AuthSession) -> crate::ban_notice::AccountStatus {
     use crate::ban_notice::{AccountStatus, parse_profile_actions, parse_properties};
+    if session.user_type == "yggdrasil" {
+        return AccountStatus::default();
+    }
     let Ok(doc) = discovery() else {
         return AccountStatus::default();
     };
@@ -439,12 +479,30 @@ pub fn fetch_account_status(session: &AuthSession) -> crate::ban_notice::Account
 
 /// The JoinMinecraftServerRequest body; `selectedProfile` is the undashed UUID.
 pub fn join_request(session: &AuthSession, server_hash: &str) -> String {
-    serde_json::json!({
+    let mut body = serde_json::json!({
         "accessToken": session.access_token,
         "selectedProfile": format!("{:032x}", session.uuid),
         "serverId": server_hash,
-    })
-    .to_string()
+    });
+    if session.user_type == "yggdrasil"
+        && let Some(client_token) = &session.client_token
+    {
+        body["clientToken"] = serde_json::json!(client_token);
+    }
+    body.to_string()
+}
+
+/// The Yggdrasil session service's join endpoint, derived from the account's service URL.
+fn join_url(session: &AuthSession) -> Option<String> {
+    if session.user_type == "yggdrasil"
+        && let Some(service) = &session.service
+    {
+        return Some(format!(
+            "{}/sessionserver/session/minecraft/join",
+            service.trim_end_matches('/')
+        ));
+    }
+    None
 }
 
 /// A join that got no answer is worth one more try, as leaving and joining
@@ -468,17 +526,24 @@ fn with_one_retry(
 /// twice when the service doesn't answer; vanilla asks the player to.
 pub fn join_server(session: &AuthSession, server_hash: &str) -> Result<(), JoinError> {
     with_one_retry(
-        || join_server_once(session, server_hash),
+        || {
+            let url = if session.user_type == "yggdrasil" {
+                // Never fall back to Mojang's service with a third-party token.
+                join_url(session).ok_or(JoinError::Unavailable)?
+            } else {
+                let doc = discovery()?;
+                endpoint(&doc, "session", "join").ok_or(JoinError::Unavailable)?
+            };
+            join_server_once(session, &url, server_hash)
+        },
         Duration::from_millis(500),
     )
 }
 
-fn join_server_once(session: &AuthSession, server_hash: &str) -> Result<(), JoinError> {
+fn join_server_once(session: &AuthSession, url: &str, server_hash: &str) -> Result<(), JoinError> {
     drop(WARMING.lock().unwrap_or_else(|e| e.into_inner()));
-    let doc = discovery()?;
-    let url = endpoint(&doc, "session", "join").ok_or(JoinError::Unavailable)?;
     match agent()
-        .post(&url)
+        .post(url)
         .set("Content-Type", "application/json; charset=utf-8")
         .send_string(&join_request(session, server_hash))
     {
@@ -647,6 +712,10 @@ pub fn prepare_chat_keys(now: bool) {
 
 /// Prepare keys for this player, independently of the other local accounts.
 pub fn prepare_chat_keys_for(session: Arc<AuthSession>, now: bool) {
+    // Third-party services don't sign Mojang chat keys.
+    if session.user_type == "yggdrasil" {
+        return;
+    }
     let uuid = session.uuid;
     let mut accounts = CHAT_KEYS.lock().unwrap();
     let keys = accounts.entry(uuid).or_default();
@@ -716,6 +785,18 @@ const MINECRAFT_PROFILE: &str = "https://api.minecraftservices.com/minecraft/pro
 /// Single-player and integrated servers often send no `textures` property, or
 /// one without the equipped cape; the client asks the profile endpoint once.
 pub fn own_textures(session: &AuthSession) -> Option<crate::skins::Textures> {
+    // A third-party Yggdrasil session carries the textures the launcher fetched
+    // from its profile; never send its token to Mojang's profile endpoint.
+    if session.user_type == "yggdrasil" {
+        let (value, signature) = session.textures.as_ref()?;
+        let sig = match signature.as_deref() {
+            Some(_) => crate::skins::Signature::Signed,
+            None => crate::skins::Signature::Unsigned,
+        };
+        let textures = crate::skins::unpack(value, sig, crate::skins::texture_uris());
+        return (textures.skin.is_some() || textures.cape.is_some() || textures.elytra.is_some())
+            .then_some(textures);
+    }
     let response = agent()
         .get(MINECRAFT_PROFILE)
         .set("Authorization", &format!("Bearer {}", session.access_token))
@@ -1044,6 +1125,27 @@ mod tests {
             v,
             serde_json::json!({"accessToken": "tok", "selectedProfile": "069a79f444e94726a5befca90e38aaf5", "serverId": "-7c9d"})
         );
+    }
+
+    #[test]
+    fn third_party_sessions_join_their_service() {
+        let s = AuthSession::parse(
+            r#"{"name":"Third","uuid":"069a79f444e94726a5befca90e38aaf5","access_token":"ygg","user_type":"yggdrasil","service":"https://example.test/api/yggdrasil/","client_token":"ct","skin_domains":["skins.example.test",".example.test"],"textures":{"value":"v","signature":"s"}}"#,
+        )
+        .unwrap();
+        assert_eq!(s.user_type, "yggdrasil");
+        assert_eq!(s.client_token.as_deref(), Some("ct"));
+        assert_eq!(s.skin_domains, ["skins.example.test", ".example.test"]);
+        assert_eq!(s.textures, Some(("v".into(), Some("s".into()))));
+        let v: serde_json::Value = serde_json::from_str(&join_request(&s, "-7c9d")).unwrap();
+        assert_eq!(v["clientToken"], "ct");
+        assert_eq!(
+            join_url(&s).as_deref(),
+            Some("https://example.test/api/yggdrasil/sessionserver/session/minecraft/join")
+        );
+        let mut no_service = s.clone();
+        no_service.service = None;
+        assert_eq!(join_url(&no_service), None);
     }
 
     #[test]

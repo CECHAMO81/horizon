@@ -323,7 +323,14 @@ impl Game<'_> {
         {
             use horizon_client::skins::OFFLINE_SKIN_LOCATION as OFFLINE;
             if !self.skin_slots.contains(OFFLINE) || !self.gui.atlas.sprites.contains_key(OFFLINE) {
-                self.store_skin(OFFLINE.into(), rgba.clone());
+                self.store_skin(
+                    OFFLINE.into(),
+                    horizon_client::skins::Texture {
+                        width: 64,
+                        height: 64,
+                        rgba: rgba.clone(),
+                    },
+                );
             }
             if *is_slim {
                 slim.insert(local);
@@ -335,11 +342,12 @@ impl Game<'_> {
         if !replay
             && !horizon_client::skins::debug_default_skin_override()
             && !capes.contains_key(&local)
-            && let Some(rgba) = horizon_client::skins::offline_cape()
+            && let Some(texture) = horizon_client::skins::offline_cape()
         {
             const OFFLINE: &str = "capes/offline";
-            if !self.skin_slots.contains(OFFLINE) || !self.gui.atlas.sprites.contains_key(OFFLINE) {
-                self.store_skin(OFFLINE.into(), rgba.to_vec());
+            let stored = self.skin_slots.contains(OFFLINE) || self.hd_cape_slots.contains(OFFLINE);
+            if !stored || !self.gui.atlas.sprites.contains_key(OFFLINE) {
+                self.store_skin(OFFLINE.into(), texture.clone());
             }
             capes.insert(local, OFFLINE.into());
         }
@@ -505,12 +513,24 @@ impl Game<'_> {
         }
     }
     /// Puts a downloaded skin in an atlas skin slot (`SkinSlots::place`),
-    /// unless every slot holds a skin drawn in the last frame.
-    pub(super) fn store_skin_body(&mut self, location: String, rgba: Vec<u8>) {
+    /// unless every slot holds a skin drawn in the last frame. A cape larger
+    /// than 64x32 goes in an HD cape slot instead, at its own resolution.
+    pub(super) fn store_skin_body(
+        &mut self,
+        location: String,
+        texture: horizon_client::skins::Texture,
+    ) {
+        let cape = location.starts_with("capes/");
+        if cape && (texture.width > 64 || texture.height > 32) {
+            self.store_hd_cape_body(location, texture);
+            return;
+        }
         // 3D skin layers reads the pixels back when it builds the slabs.
-        self.skin_downloads
-            .borrow_mut()
-            .remember_image(&location, &rgba);
+        if !cape {
+            self.skin_downloads
+                .borrow_mut()
+                .remember_image(&location, &texture.rgba);
+        }
         let Some((slot, evicted)) = self.skin_slots.place(location.clone()) else {
             return;
         };
@@ -521,17 +541,73 @@ impl Game<'_> {
             return;
         };
         let (w, h) = (self.gui.atlas.width as f32, self.gui.atlas.height as f32);
+        let horizon_client::skins::Texture {
+            width,
+            height,
+            rgba,
+        } = texture;
+        // A cape is a 64x32 texture in the top half of the slot (skins::process_cape).
+        // A smaller one (the older 22x17 layout) is padded with zeros so the model's edge
+        // samples cannot see texels the slot's previous owner left behind.
+        let (upload_w, upload_h, pixels) = if cape {
+            let mut padded = vec![0u8; 64 * 32 * 4];
+            let row = width as usize * 4;
+            for y in 0..height as usize {
+                let dst = y * 64 * 4;
+                padded[dst..dst + row].copy_from_slice(&rgba[y * row..(y + 1) * row]);
+            }
+            (64, 32, padded)
+        } else {
+            (width, height, rgba)
+        };
         self.map_patches.push(horizon_client::font::Patch {
             x: (rect.u0 * w).round() as u32,
             y: (rect.v0 * h).round() as u32,
-            width: 64,
-            height: 64,
-            rgba,
+            width: upload_w,
+            height: upload_h,
+            rgba: pixels,
         });
-        // A cape is a 64x32 texture in the top half of the slot (skins::process_cape).
-        if location.starts_with("capes/") {
+        if cape {
             rect.v1 = (rect.v0 + rect.v1) / 2.0;
         }
+        self.gui.atlas.sprites.insert(location, rect);
+    }
+    /// Puts an HD cape in an atlas HD cape slot (`SkinSlots::place` over the
+    /// HD slots): a free one, else the least recently drawn. The slot holds
+    /// up to 1024x512; the sprite covers just the cape's own pixels, so its
+    /// whole picture maps onto the model.
+    fn store_hd_cape_body(
+        &mut self,
+        location: String,
+        texture: horizon_client::skins::Texture,
+    ) {
+        use horizon_client::hud::{HD_CAPE_HEIGHT, HD_CAPE_WIDTH};
+        let Some((slot, evicted)) = self.hd_cape_slots.place(location.clone()) else {
+            return;
+        };
+        if let Some(old) = evicted {
+            self.gui.atlas.sprites.remove(&old);
+        }
+        let Some(mut rect) = self
+            .gui
+            .atlas
+            .sprites
+            .get(&format!("horizon/hdcape{slot}"))
+            .copied()
+        else {
+            return;
+        };
+        let (w, h) = (self.gui.atlas.width as f32, self.gui.atlas.height as f32);
+        self.map_patches.push(horizon_client::font::Patch {
+            x: (rect.u0 * w).round() as u32,
+            y: (rect.v0 * h).round() as u32,
+            width: texture.width,
+            height: texture.height,
+            rgba: texture.rgba,
+        });
+        let (slot_w, slot_h) = (rect.u1 - rect.u0, rect.v1 - rect.v0);
+        rect.u1 = rect.u0 + slot_w * (texture.width as f32 / HD_CAPE_WIDTH as f32);
+        rect.v1 = rect.v0 + slot_h * (texture.height as f32 / HD_CAPE_HEIGHT as f32);
         self.gui.atlas.sprites.insert(location, rect);
     }
     /// Whether a downloaded skin or cape is in the atlas to draw, marking it
@@ -540,12 +616,16 @@ impl Game<'_> {
     pub(super) fn again_skin_body(&self, location: &str) -> bool {
         // A slot without its sprite (the atlas was rebuilt, or the upload
         // never happened) counts as missing, so the skin is stored again.
-        skin_resident(
-            &self.skin_downloads,
-            &self.skin_slots,
-            &self.gui.atlas,
-            location,
-        )
+        let in_atlas = self.gui.atlas.sprites.contains_key(location);
+        let mut downloads = self.skin_downloads.borrow_mut();
+        if (self.skin_slots.contains(location) || self.hd_cape_slots.contains(location)) && in_atlas
+        {
+            downloads.drawn(location);
+            true
+        } else {
+            downloads.again(location);
+            false
+        }
     }
     /// The live tab-list lookup the spectator menu resolves its members
     /// through, from the caller's own field borrows so it can be passed

@@ -1473,8 +1473,12 @@ impl Game<'_> {
     pub(super) fn update_remote_skins(&mut self) {
         self.update_remote_skins_body()
     }
-    pub(super) fn store_skin(&mut self, location: String, rgba: Vec<u8>) {
-        self.store_skin_body(location, rgba)
+    pub(super) fn store_skin(
+        &mut self,
+        location: String,
+        texture: horizon_client::skins::Texture,
+    ) {
+        self.store_skin_body(location, texture)
     }
     fn again_skin(&self, location: &str) -> bool {
         self.again_skin_body(location)

@@ -602,6 +602,9 @@ impl<'a> Game<'a> {
             skin_profiles: RefCell::new(horizon_client::skins::Resolver::new()),
             player_preview_account: RefCell::default(),
             skin_slots: horizon_client::skins::SkinSlots::new(horizon_client::hud::SKIN_SLOTS),
+            hd_cape_slots: horizon_client::skins::SkinSlots::new(
+                horizon_client::hud::HD_CAPE_SLOTS,
+            ),
             cosmetics: Default::default(),
             skin_3d: Default::default(),
             trim_slots: Default::default(),

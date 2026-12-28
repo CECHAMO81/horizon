@@ -590,7 +590,7 @@ fn resource_reload_replaces_pixels_and_drops_queued_old_generation_images() {
     downloads.resource("patch/player", "example", "player");
     let ready = downloads.take_ready();
     assert_eq!(ready.len(), 1);
-    assert_eq!(&ready[0].1[..4], [0, 0, 255, 255]);
+    assert_eq!(&ready[0].1.rgba[..4], [0, 0, 255, 255]);
     assert!(
         !cache.exists(),
         "resource images never enter the URL download cache"
@@ -614,14 +614,15 @@ fn the_texture_cache_holds_only_what_decodes() {
             "https://example/texture/abc.png",
             |_| fetched.clone(),
         )
+        .map(|t| (t.width, t.height, t.rgba))
     };
-    assert_eq!(load(Some(&body)), Some(vec![7, 8, 9, 255]));
+    assert_eq!(load(Some(&body)), Some((1, 1, vec![7, 8, 9, 255])));
     assert_eq!(std::fs::read(&file).unwrap(), body);
     // From then on the cache answers; no fetch is needed.
-    assert_eq!(load(None), Some(vec![7, 8, 9, 255]));
+    assert_eq!(load(None), Some((1, 1, vec![7, 8, 9, 255])));
     // A broken file is fetched again and replaced, not kept.
     std::fs::write(&file, b"<html>not a png</html>").unwrap();
-    assert_eq!(load(Some(&body)), Some(vec![7, 8, 9, 255]));
+    assert_eq!(load(Some(&body)), Some((1, 1, vec![7, 8, 9, 255])));
     assert_eq!(std::fs::read(&file).unwrap(), body);
     // A body that does not decode is not cached at all.
     std::fs::remove_dir_all(&root).unwrap();

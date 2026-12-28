@@ -3,6 +3,7 @@
 //! `SkinManager` lookup (which texture a player shows, and when the default
 //! one) and `SkinTextureDownloader.processLegacySkin`.
 
+use crate::hud::{HD_CAPE_HEIGHT, HD_CAPE_WIDTH};
 use horizon_protocol::rsa::{RsaPublicKey, SignatureHash};
 use std::sync::{
     Arc,
@@ -140,6 +141,76 @@ pub const TEXTURE_URIS: [&str; 2] = [
     "https://textures.minecraft.net/texture/{textureId}",
     "http://textures.minecraft.net/texture/{textureId}",
 ];
+
+static PROVIDER_SKIN_DOMAINS: std::sync::Mutex<Vec<String>> = std::sync::Mutex::new(Vec::new());
+
+/// Add additional allowed texture hostnames for third-party Yggdrasil services.
+pub fn set_provider_skin_domains(domains: Vec<String>) {
+    if let Ok(mut guard) = PROVIDER_SKIN_DOMAINS.lock() {
+        *guard = domains;
+    }
+}
+
+fn allowed_texture_hosts() -> Vec<String> {
+    let mut hosts = vec!["textures.minecraft.net".to_string()];
+    if let Ok(guard) = PROVIDER_SKIN_DOMAINS.lock() {
+        for d in guard.iter() {
+            if !d.is_empty() {
+                hosts.push(d.clone());
+            }
+        }
+    }
+    hosts
+}
+
+/// A URL authority's hostname, without a port (`example.com:8080` -> `example.com`); IPv6
+/// literals keep their brackets.
+fn without_port(authority: &str) -> &str {
+    match authority.strip_prefix('[') {
+        Some(rest) => rest.split_once(']').map_or(authority, |(host, _)| {
+            // The caller only compares text; the brackets keep it unambiguous.
+            &authority[..host.len() + 2]
+        }),
+        None => authority.split(':').next().unwrap_or(authority),
+    }
+}
+
+/// Whether `host` is a `skinDomains` entry: the same host, or one of its subdomains when the
+/// entry is written `.example.com` or `*.example.com` (Ely.by publishes `.ely.by`). Ports are
+/// not part of a hostname: a service that serves textures from `example.com:8080` still matches
+/// its `example.com` entry.
+fn host_matches(host: &str, pattern: &str) -> bool {
+    let host = without_port(host).to_ascii_lowercase();
+    let pattern = without_port(pattern).to_ascii_lowercase();
+    let suffix = pattern
+        .strip_prefix("*.")
+        .or_else(|| pattern.strip_prefix('.'));
+    match suffix {
+        Some(suffix) => {
+            !suffix.is_empty()
+                && (host == suffix
+                    || host
+                        .strip_suffix(suffix)
+                        .is_some_and(|prefix| prefix.ends_with('.')))
+        }
+        None => host == pattern,
+    }
+}
+
+/// Whether `url` points at a texture host allowed for the current session (Mojang's hosts plus
+/// the third-party service's `skinDomains`).
+fn allowed_texture_url(url: &str) -> bool {
+    let Some(rest) = url
+        .strip_prefix("https://")
+        .or_else(|| url.strip_prefix("http://"))
+    else {
+        return false;
+    };
+    let host = rest.split('/').next().unwrap_or("");
+    allowed_texture_hosts()
+        .iter()
+        .any(|pattern| host_matches(host, pattern))
+}
 
 /// `MinecraftServicesDiscoveryService`'s valid texture URIs: the discovery
 /// document's `profiles` / `getTexture` `validUris`, which
@@ -292,9 +363,16 @@ pub fn unpack(value: &str, signature: Signature, valid_uris: &[impl AsRef<str>])
         let Some(url) = texture.get("url").and_then(|u| u.as_str()) else {
             return empty;
         };
-        let allowed = valid_uris
-            .iter()
-            .any(|u| url.starts_with(&u.as_ref().replace("{textureId}", "")));
+        let allowed = valid_uris.iter().any(|u| {
+            let u = u.as_ref();
+            let prefix = u.replace("{textureId}", "");
+            if u.contains("{textureId}") {
+                return url.strip_prefix(&prefix).is_some_and(|id| {
+                    !id.is_empty() && !id.chars().any(|c| matches!(c, '/' | '\\' | '?' | '#'))
+                });
+            }
+            url.starts_with(&prefix) || url == u
+        }) || allowed_texture_url(url);
         if !allowed {
             return empty;
         }

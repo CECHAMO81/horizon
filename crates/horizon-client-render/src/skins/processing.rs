@@ -54,24 +54,89 @@ pub fn cape(textures: &Textures) -> Option<String> {
         .map(|hash| cape_location(&hash))
 }
 
-/// A cape in a 64x64 skin slot: the 64x32 picture (or the older 22x17,
-/// which has the same layout) in its top half. Vanilla draws a cape of any
-/// size; a larger one is scaled down to 64x32 here.
-pub fn process_cape(width: u32, height: u32, rgba: &[u8]) -> Option<Vec<u8>> {
+/// Area-averages an RGBA picture down to `out_w`×`out_h`, premultiplying alpha so transparent
+/// texels don't darken the edges. HD skins and capes (third-party services serve them) keep
+/// their colours instead of aliasing.
+fn area_average(w: usize, h: usize, rgba: &[u8], out_w: usize, out_h: usize) -> Vec<u8> {
+    let mut out = vec![0u8; out_w * out_h * 4];
+    for y in 0..out_h {
+        let y0 = y * h / out_h;
+        let y1 = ((y + 1) * h / out_h).max(y0 + 1);
+        for x in 0..out_w {
+            let x0 = x * w / out_w;
+            let x1 = ((x + 1) * w / out_w).max(x0 + 1);
+            let (mut r, mut g, mut b, mut a, mut n) = (0u64, 0u64, 0u64, 0u64, 0u64);
+            for sy in y0..y1 {
+                for sx in x0..x1 {
+                    let s = (sy * w + sx) * 4;
+                    let alpha = u64::from(rgba[s + 3]);
+                    r += u64::from(rgba[s]) * alpha;
+                    g += u64::from(rgba[s + 1]) * alpha;
+                    b += u64::from(rgba[s + 2]) * alpha;
+                    a += alpha;
+                    n += 1;
+                }
+            }
+            let pixel = match (r.checked_div(a), g.checked_div(a), b.checked_div(a)) {
+                (Some(r), Some(g), Some(b)) => [r as u8, g as u8, b as u8, (a / n) as u8],
+                _ => [0, 0, 0, 0],
+            };
+            let d = (y * out_w + x) * 4;
+            out[d..d + 4].copy_from_slice(&pixel);
+        }
+    }
+    out
+}
+
+/// A processed texture: its pixels and size. Skins are laid out as 64×64; capes keep their own
+/// size, so an HD cape stays HD in the atlas.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Texture {
+    pub width: u32,
+    pub height: u32,
+    pub rgba: Vec<u8>,
+}
+
+/// A cape's picture. The standard 64×32 layout (or the older 22×17) stays at its own size; an
+/// HD picture that is a whole multiple of the layout keeps its resolution, up to
+/// [`HD_CAPE_WIDTH`]×[`HD_CAPE_HEIGHT`]. The cape model's UVs are normalized across the whole
+/// picture, so a larger picture shows at full resolution. Other sizes scale to 64×32.
+pub fn process_cape(width: u32, height: u32, rgba: &[u8]) -> Option<Texture> {
     let (w, h) = (width as usize, height as usize);
     if w == 0 || h == 0 || rgba.len() < w * h * 4 {
         return None;
     }
-    let mut img = vec![0u8; 64 * 64 * 4];
-    let (fit_w, fit_h) = if w <= 64 && h <= 32 { (w, h) } else { (64, 32) };
-    for y in 0..fit_h {
-        for x in 0..fit_w {
-            let (sx, sy) = (x * w / fit_w, y * h / fit_h);
-            let (s, d) = ((sy * w + sx) * 4, (y * 64 + x) * 4);
-            img[d..d + 4].copy_from_slice(&rgba[s..s + 4]);
-        }
+    if w <= 64 && h <= 32 {
+        return Some(Texture {
+            width: w as u32,
+            height: h as u32,
+            rgba: rgba[..w * h * 4].to_vec(),
+        });
     }
-    Some(img)
+    // A whole multiple of the 64×32 layout keeps its resolution (up to the atlas slot).
+    if w % 64 == 0 && h % 32 == 0 && w / 64 == h / 32 {
+        let (out_w, out_h) = if w > HD_CAPE_WIDTH as usize || h > HD_CAPE_HEIGHT as usize {
+            (HD_CAPE_WIDTH as usize, HD_CAPE_HEIGHT as usize)
+        } else {
+            (w, h)
+        };
+        let pixels = if (out_w, out_h) == (w, h) {
+            rgba[..w * h * 4].to_vec()
+        } else {
+            area_average(w, h, rgba, out_w, out_h)
+        };
+        return Some(Texture {
+            width: out_w as u32,
+            height: out_h as u32,
+            rgba: pixels,
+        });
+    }
+    // A size that is not a multiple of the layout: scale it to the standard 64×32.
+    Some(Texture {
+        width: 64,
+        height: 32,
+        rgba: area_average(w, h, rgba, 64, 32),
+    })
 }
 
 /// Largest side allowed when decoding capes, resource-pack skin patches, or skins handled by a
@@ -82,12 +147,20 @@ fn has_skin_processors() -> bool {
     PROCESSORS.get().is_some_and(|p| !p.is_empty())
 }
 
+fn hd_skin_shape(w: u32, h: u32) -> bool {
+    if w < 64 || h < 32 || w % 64 != 0 || w > MAX_SKIN_IMAGE_SIDE || h > MAX_SKIN_IMAGE_SIDE {
+        return false;
+    }
+    let scale = w / 64;
+    h == 64 * scale || h == 32 * scale
+}
+
 fn png_shape_allowed(bytes: &[u8], exact_skin: bool) -> bool {
     let Some((w, h)) = crate::hud::png_bytes_size(bytes) else {
         return false;
     };
     if exact_skin {
-        matches!((w, h), (64, 32) | (64, 64))
+        matches!((w, h), (64, 32) | (64, 64)) || hd_skin_shape(w, h)
     } else {
         w > 0 && h > 0 && w <= MAX_SKIN_IMAGE_SIDE && h <= MAX_SKIN_IMAGE_SIDE
     }
@@ -102,8 +175,8 @@ fn decode_checked(bytes: &[u8], exact_skin: bool) -> Result<(u32, u32, Vec<u8>),
 
 /// The cape the launcher gives an offline name (`HORIZON_OFFLINE_CAPE`, a
 /// PNG's path; launcher/src/skins.rs), read once as `process_cape` lays it out.
-pub fn offline_cape() -> Option<&'static [u8]> {
-    static CAPE: std::sync::OnceLock<Option<Vec<u8>>> = std::sync::OnceLock::new();
+pub fn offline_cape() -> Option<&'static Texture> {
+    static CAPE: std::sync::OnceLock<Option<Texture>> = std::sync::OnceLock::new();
     CAPE.get_or_init(|| {
         let path = std::env::var_os("HORIZON_OFFLINE_CAPE").filter(|p| !p.is_empty())?;
         let image = std::fs::read(&path)
@@ -114,7 +187,7 @@ pub fn offline_cape() -> Option<&'static [u8]> {
             .inspect_err(|e| eprintln!("Horizon: no offline cape ({}): {e}", path.display()))
             .ok()
     })
-    .as_deref()
+    .as_ref()
 }
 
 /// The skin the launcher gives an offline name (`HORIZON_OFFLINE_SKIN`, a
@@ -286,11 +359,34 @@ pub fn register_skin_processors(
         .is_ok()
 }
 
-/// A downloaded skin as the game shows it: vanilla's 64×64 or 64×32 (`process_legacy_skin`), else the
-/// first mod processor's 64×64 answer, taken as it is. None leaves the player in the default skin.
+/// `SkinTextureDownloader.processLegacySkin`, plus HD skins: a picture that is a whole multiple
+/// of the 64×64 layout (or of the 64×32 legacy one) is area-averaged down first. LittleSkin and
+/// other third-party services serve HD skins (128×128, 256×256, ...) as well as HD capes.
+fn scaled_skin(width: u32, height: u32, rgba: &[u8]) -> Option<Vec<u8>> {
+    if width == 64 && (height == 64 || height == 32) {
+        return process_legacy_skin(width, height, rgba);
+    }
+    let (w, h) = (width as usize, height as usize);
+    if w < 64 || h < 32 || w % 64 != 0 || rgba.len() < w * h * 4 {
+        return None;
+    }
+    let scale = w / 64;
+    let (out_w, out_h) = if h == 64 * scale {
+        (64, 64)
+    } else if h == 32 * scale {
+        (64, 32)
+    } else {
+        return None;
+    };
+    let small = area_average(w, h, rgba, out_w, out_h);
+    process_legacy_skin(out_w as u32, out_h as u32, &small)
+}
+
+/// A downloaded skin as the game shows it: vanilla's 64×64 or 64×32 (`process_legacy_skin`),
+/// HD whole multiples scaled down to that layout, else the first mod processor's 64×64 answer,
+/// taken as it is. None leaves the player in the default skin.
 pub fn process_skin(width: u32, height: u32, rgba: &[u8]) -> Option<Vec<u8>> {
-    process_legacy_skin(width, height, rgba)
-        .or_else(|| processed(PROCESSORS.get()?, width, height, rgba))
+    scaled_skin(width, height, rgba).or_else(|| processed(PROCESSORS.get()?, width, height, rgba))
 }
 
 /// The first answer of `processors` of the skin's 64×64 length; one that panics is asked no more.

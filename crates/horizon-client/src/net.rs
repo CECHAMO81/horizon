@@ -3,8 +3,8 @@
 //! game thread. Keep-alives are answered on the network thread; pings wait for
 //! the game thread, like ClientCommonPacketListenerImpl.handlePing, so a pong
 //! cannot overtake an earlier world update or teleport acknowledgement.
-//! Online-mode servers need the Microsoft account the launcher signed in
-//! (crate::auth): the login joins the server through the session service and
+//! Online-mode servers need the account the launcher signed in
+//! (crate::auth): the login joins the server through its session service and
 //! encrypts the connection (ClientHandshakePacketListenerImpl.handleHello).
 use crate::auth::AuthSession;
 pub mod early_login;
@@ -1002,7 +1002,8 @@ impl Drop for Session {
 pub const FRIEND: &str = tunnel::PREFIX;
 
 /// Shown when an online-mode server asks a client without an account to authenticate.
-pub const NOT_SIGNED_IN: &str = "This server is in online mode. Sign in with your Microsoft account in the Horizon launcher to join it.";
+pub const NOT_SIGNED_IN: &str =
+    "This server is in online mode. Sign in with your account in the Horizon launcher to join it.";
 
 /// Why a connection ended: the shown text and, when the reason was a
 /// translatable component or a known Horizon error, its translation key —

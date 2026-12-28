@@ -606,7 +606,14 @@ fn skins_drawn_last_frame_keep_their_slots() {
     let mut d = super::Downloader::new(std::env::temp_dir().join("horizon-test-skin-slots"));
     let skins: Vec<String> = (0..6).map(|i| format!("skins/{i}")).collect();
     for (i, s) in skins.iter().enumerate() {
-        d.remember(s.clone(), vec![i as u8]);
+        d.remember(
+            s.clone(),
+            super::Texture {
+                width: 64,
+                height: 64,
+                rgba: vec![i as u8],
+            },
+        );
     }
     let mut slots = super::SkinSlots::new(4);
     let mut last: Option<Vec<String>> = None;
@@ -678,7 +685,14 @@ fn lent_slots_hold_skins_until_they_are_taken_back() {
 
     let mut d = super::Downloader::new(std::env::temp_dir().join("horizon-test-skin-room"));
     for i in 0..3 {
-        d.remember(skin(i), vec![i as u8]);
+        d.remember(
+            skin(i),
+            super::Texture {
+                width: 64,
+                height: 64,
+                rgba: vec![i as u8],
+            },
+        );
     }
     d.set_room(2);
     assert_eq!([0, 1, 2].map(|i| d.again(&skin(i))), [true, true, false]);
@@ -688,24 +702,32 @@ fn lent_slots_hold_skins_until_they_are_taken_back() {
 /// A skin evicted from the atlas re-uploads (`again`), once per ask.
 #[test]
 fn evicted_skins_upload_again() {
+    let tex = |width, height, rgba: &[u8]| super::Texture {
+        width,
+        height,
+        rgba: rgba.to_vec(),
+    };
     let mut d = super::Downloader::new(std::env::temp_dir().join("horizon-test-skins"));
-    d.remember("skins/abc".into(), vec![1, 2, 3]);
+    d.remember("skins/abc".into(), tex(64, 64, &[1, 2, 3]));
     assert!(d.again("skins/abc"));
     assert!(!d.again("skins/missing"));
     // Once queued, more asks do not pile up uploads.
     assert!(d.again("skins/abc"));
     assert_eq!(
         d.take_ready(),
-        vec![("skins/abc".to_owned(), vec![1, 2, 3])]
+        vec![("skins/abc".to_owned(), tex(64, 64, &[1, 2, 3]))]
     );
     assert!(d.take_ready().is_empty());
     assert!(d.again("skins/abc"));
     assert_eq!(d.take_ready().len(), 1);
     // The first upload marks the location queued too: an `again` before
     // `take_ready` does not put the same skin in the atlas twice.
-    d.queue("skins/def".into(), vec![4]);
+    d.queue("skins/def".into(), tex(64, 64, &[4]));
     assert!(d.again("skins/def"));
-    assert_eq!(d.take_ready(), vec![("skins/def".to_owned(), vec![4])]);
+    assert_eq!(
+        d.take_ready(),
+        vec![("skins/def".to_owned(), tex(64, 64, &[4]))]
+    );
     // A ready texture whose image can't be had again (a processor refuses it now) is dropped, so
     // `state` loads it on a worker instead of `again` decoding it every frame.
     let key = (super::Kind::Skin, "gone".to_owned());
@@ -714,19 +736,39 @@ fn evicted_skins_upload_again() {
     assert!(!d.states.contains_key(&key) && !d.state_order.contains(&key));
 }
 
-/// A cape fills the top half of a 64x64 slot; a larger one is scaled to 64x32.
+/// A standard cape keeps its own picture size; an HD whole multiple keeps its
+/// resolution (up to 1024x512) instead of being scaled to 64x32.
 #[test]
-fn capes_fill_the_top_half_of_a_slot() {
-    let at = |x: usize, y: usize| (y * 64 + x) * 4;
+fn capes_keep_their_resolution() {
+    // The older 22x17 layout sits in the top-left of the 64x32 model space.
     let legacy = super::process_cape(22, 17, &[7; 22 * 17 * 4]).unwrap();
-    assert_eq!(legacy.len(), 64 * 64 * 4);
-    assert_eq!(legacy[at(21, 16)], 7);
-    assert_eq!(legacy[at(22, 16)], 0);
+    assert_eq!((legacy.width, legacy.height), (22, 17));
+    assert_eq!(legacy.rgba.len(), 22 * 17 * 4);
+    assert_eq!(&legacy.rgba[(16 * 22 + 21) * 4..][..4], &[7; 4]);
+    // A 128x64 cape (2x the 64x32 layout) stays 128x64.
     let mut hd = vec![0u8; 128 * 64 * 4];
-    hd[(62 * 128 + 126) * 4] = 9;
+    // The 2x2 source block of the last texel, opaque red.
+    for y in 62..64 {
+        for x in 126..128 {
+            let i = (y * 128 + x) * 4;
+            hd[i..i + 4].copy_from_slice(&[9, 0, 0, 255]);
+        }
+    }
     let hd = super::process_cape(128, 64, &hd).unwrap();
-    assert_eq!(hd[at(63, 31)], 9);
-    assert_eq!(hd[at(0, 32)], 0);
+    assert_eq!((hd.width, hd.height), (128, 64));
+    assert_eq!(&hd.rgba[(63 * 128 + 127) * 4..][..4], &[9, 0, 0, 255]);
+    // 1024x512 is the largest kept native.
+    let full = super::process_cape(1024, 512, &[3; 1024 * 512 * 4]).unwrap();
+    assert_eq!((full.width, full.height), (1024, 512));
+    assert_eq!(full.rgba.len(), 1024 * 512 * 4);
+    // A larger whole multiple is area-averaged down to 1024x512, still HD.
+    let large = super::process_cape(2048, 1024, &[5, 6, 7, 255].repeat(2048 * 1024)).unwrap();
+    assert_eq!((large.width, large.height), (1024, 512));
+    assert_eq!(&large.rgba[..4], &[5, 6, 7, 255]);
+    // A size that is not a whole multiple of the layout scales to 64x32.
+    let odd = super::process_cape(100, 50, &[1; 100 * 50 * 4]).unwrap();
+    assert_eq!((odd.width, odd.height), (64, 32));
+    assert_eq!(odd.rgba.len(), 64 * 32 * 4);
     assert!(super::process_cape(64, 32, &[0; 4]).is_none());
     let textures = super::Textures {
         cape: Some("http://textures.minecraft.net/texture/abc".into()),
@@ -737,6 +779,62 @@ fn capes_fill_the_top_half_of_a_slot() {
         cape["capes/".len()..],
         super::skin_location("abc")["skins/".len()..]
     );
+}
+
+/// HD skins are area-averaged down to the 64×64 (or 64×32 legacy) layout, then processed
+/// like vanilla's.
+#[test]
+fn hd_skins_are_scaled_to_the_64_layout() {
+    let at = |x: usize, y: usize| (y * 64 + x) * 4;
+    // A 128×128 modern skin with a solid face: each 2×2 block averages to its colour.
+    let mut hd = vec![0u8; 128 * 128 * 4];
+    for y in 0..128 {
+        for x in 0..128 {
+            let i = (y * 128 + x) * 4;
+            hd[i..i + 4].copy_from_slice(&[10, 20, 30, 255]);
+        }
+    }
+    let skin = super::process_skin(128, 128, &hd).unwrap();
+    assert_eq!(skin.len(), 64 * 64 * 4);
+    assert_eq!(&skin[at(8, 8)..at(8, 8) + 4], &[10, 20, 30, 255]);
+    // A 128×64 legacy skin scales to 64×32, then gets the 64×64 layout: the face front
+    // (8,8)-(16,16) of the legacy layout, doubled, lands at (8,8) of the result.
+    let mut hd = vec![0u8; 128 * 64 * 4];
+    for y in 16..32 {
+        for x in 16..32 {
+            let i = (y * 128 + x) * 4;
+            hd[i..i + 4].copy_from_slice(&[40, 50, 60, 255]);
+        }
+    }
+    let skin = super::process_skin(128, 64, &hd).unwrap();
+    assert_eq!(&skin[at(8, 8)..at(8, 8) + 4], &[40, 50, 60, 255]);
+    // Sizes that are not a whole multiple of the layout fail, as vanilla's do.
+    assert!(super::process_skin(96, 96, &[0; 96 * 96 * 4]).is_none());
+    assert!(super::process_skin(128, 32, &[0; 128 * 32 * 4]).is_none());
+    // The 64×64 and 64×32 layouts still go through vanilla's processing.
+    assert_eq!(
+        super::process_skin(64, 64, &[7; 64 * 64 * 4]).unwrap(),
+        super::process_legacy_skin(64, 64, &[7; 64 * 64 * 4]).unwrap()
+    );
+}
+
+#[test]
+fn provider_skin_domains_allow_their_subdomains() {
+    use super::host_matches;
+    assert!(host_matches("skins.example.test", "skins.example.test"));
+    assert!(host_matches("skins.example.test", ".example.test"));
+    assert!(host_matches("skins.example.test", "*.example.test"));
+    assert!(host_matches("example.test", ".example.test"));
+    assert!(!host_matches("evil-example.test", ".example.test"));
+    assert!(!host_matches("example.test.evil.test", ".example.test"));
+    assert!(!host_matches("skins.example.test", "other.test"));
+    // Ports are not part of the hostname.
+    assert!(host_matches(
+        "skins.example.test:8443",
+        "skins.example.test"
+    ));
+    assert!(host_matches("skins.example.test:8443", ".example.test"));
+    assert!(host_matches("[::1]:8443", "[::1]"));
 }
 
 include!("tests_resolver.rs");

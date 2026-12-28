@@ -2230,6 +2230,8 @@ struct Game<'a> {
     skin_profiles: RefCell<horizon_client::skins::Resolver>,
     player_preview_account: RefCell<gui_entity::PlayerPreviewAccount>,
     skin_slots: horizon_client::skins::SkinSlots,
+    /// HD cape atlas slots (`horizon/hdcape{i}`), at their native resolution.
+    hd_cape_slots: horizon_client::skins::SkinSlots,
     /// Cosmetics on players (game/cosmetics.rs), off by default.
     cosmetics: cosmetics::Cosmetics,
     /// 3D skin layers: each player's outer layer as one slab per painted

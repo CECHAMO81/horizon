@@ -2523,7 +2523,14 @@ mod tests {
             }
             game.lend_map_slots();
             for i in 0..SKIN_SLOTS + 5 {
-                game.store_skin(format!("skins/{i}"), vec![0; 64 * 64 * 4]);
+                game.store_skin(
+                    format!("skins/{i}"),
+                    horizon_client::skins::Texture {
+                        width: 64,
+                        height: 64,
+                        rgba: vec![0; 64 * 64 * 4],
+                    },
+                );
             }
             let sprites = &game.gui.atlas.sprites;
             let map = sprites[map_slot_sprite(MAP_SLOTS - 1).unwrap()];

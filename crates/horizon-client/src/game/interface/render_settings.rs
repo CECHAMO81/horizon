@@ -357,6 +357,7 @@ impl Game<'_> {
     /// (skins, maps, the themed UI's glyphs and corners) has to be drawn again.
     pub(super) fn forget_atlas_slots(&mut self) {
         self.skin_slots.forget();
+        self.hd_cape_slots.forget();
         self.maps.slots.forget();
         self.trim_slots.forget();
         self.map_patches.clear();
