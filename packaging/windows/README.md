@@ -1,3 +1,32 @@
+# Windows packaging
+
+## Fork packages (`.github/workflows/third-party.yml`)
+
+The fork's manual, dry-run-only workflow builds the Windows x64 launcher and its matching patched
+`horizon-client` on `windows-latest` and publishes nothing. It stages the bundled game folder
+`horizon-client/` with:
+
+- `horizon-client.exe`, `horizon-ctl.exe`, `horizon-prepare.exe`, `horizon-server.exe`
+- `horizon-wasm-std.wasm` and the zero-length `.installed` completion marker
+- `dxcompiler.dll` and its `DXC-*` licence/notice files from `tools/ci/fetch_dxc.py`
+
+and packages two ZIPs:
+
+- `horizon-windows-x64.zip`: extracts to `horizon-windows-x64/` with `horizon-launcher.exe` beside
+  `horizon-client/`, plus `LICENSE`, `LICENSES/`, `THIRD_PARTY_NOTICES.md` and `PLAY.txt`.
+- `horizon-launcher-setup-windows-x64.zip`: extracts to `horizon-launcher-setup-windows-x64/` with
+  `horizon-launcher-setup.exe` (the launcher binary renamed) beside the same `horizon-client/` folder
+  and documents. The setup archive is the downloadable installer: `horizon-launcher-setup.exe`
+  copies its adjacent bundle to `horizon-client/` beside the installed launcher, checks that it is
+  complete before and after copying, and refuses to install without it. Uninstall removes only the
+  known bundle files and leaves files the player added.
+
+The launcher looks for the bundle beside itself (`exe_path().parent().join("horizon-client")`), so
+packaged fork builds always need it; the bundle is built by the same workflow and commit as the
+launcher. `HORIZON_GAME_BIN` still overrides the game binary for tests. The run also uploads
+`horizon-source.tar.gz` (the corresponding source of the built binaries), all archives and their
+`SHA256SUMS` as the `third-party-dist` artifact.
+
 # Windows code signing (SignPath Foundation)
 
 Windows 11 Smart App Control and Microsoft Defender SmartScreen block or warn about unsigned programs (#10354).

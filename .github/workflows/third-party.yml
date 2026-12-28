@@ -1,0 +1,507 @@
+name: third-party build
+# This fork's manual, dry-run-only build of the launcher and its matching patched game client.
+# It publishes nothing and holds no secrets: every artifact stays in the run. Only Linux x86_64
+# and Windows x64 are built, on GitHub-hosted runners.
+#
+# Each packaged launcher finds its patched client in a `horizon-client/` folder beside it (or,
+# on Windows, beside `horizon-launcher-setup.exe`), with every program the launcher starts,
+# `horizon-wasm-std.wasm` and the zero-length `.installed` completion marker:
+#   - Linux: `horizon-linux-x86_64.tar.gz` (extracts to `horizon-linux-x86_64/` with the launcher,
+#     `horizon-client/`, `LICENSE`, `LICENSES/`, `THIRD_PARTY_NOTICES.md` and `PLAY.txt`) and
+#     `horizon-launcher-linux-x86_64.AppImage` (packaging/linux/appimage.sh).
+#   - Windows: `horizon-windows-x64.zip` (same layout, `horizon-launcher.exe`) and
+#     `horizon-launcher-setup-windows-x64.zip` (`horizon-launcher-setup.exe` beside
+#     `horizon-client/`, which its installer copies and validates).
+# The run also keeps `horizon-source.tar.gz` (git archive of the commit built) beside the
+# binaries and their `SHA256SUMS`, as LGPL-3.0 section 4's corresponding source requires.
+#
+# The launcher and game versions come from their crates (0.2.0 and 0.1.0 today); both are set
+# explicitly in the build environment and checked against the built programs' `--version`.
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+env:
+  # Test runs never reach the telemetry server: no live-count ping, no uploads (docs/telemetry.md).
+  HORIZON_TELEMETRY_URL: "off"
+
+jobs:
+  prepare:
+    runs-on: ubuntu-22.04
+    timeout-minutes: 10
+    outputs:
+      game_version: ${{ steps.versions.outputs.game }}
+      launcher_version: ${{ steps.versions.outputs.launcher }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Read the launcher and game versions
+        id: versions
+        shell: bash
+        run: |
+          set -euo pipefail
+          version_of() { sed -n 's/^version = "\(.*\)"/\1/p' "$1" | head -1; }
+          launcher=$(version_of launcher/Cargo.toml)
+          game=$(version_of crates/horizon-prepare/Cargo.toml)
+          for file in crates/horizon-core/Cargo.toml crates/horizon-client/Cargo.toml \
+            crates/horizon-official/Cargo.toml crates/horizon-server/Cargo.toml; do
+            other=$(version_of "$file")
+            [[ "$other" == "$game" ]] || {
+              echo "::error::$file has version $other, but crates/horizon-prepare/Cargo.toml has $game"
+              exit 1
+            }
+          done
+          for pair in "launcher=$launcher" "game=$game"; do
+            [[ "${pair#*=}" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] || {
+              echo "::error::unexpected ${pair%%=*} version ${pair#*=}"
+              exit 1
+            }
+            echo "${pair%%=*}=${pair#*=}"
+          done
+          {
+            echo "game=$game"
+            echo "launcher=$launcher"
+          } >> "$GITHUB_OUTPUT"
+      - name: The corresponding source of this build
+        shell: bash
+        run: git archive --format=tar.gz --prefix="horizon-${GITHUB_SHA:0:7}/" -o horizon-source.tar.gz HEAD
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: horizon-source.tar.gz
+          path: horizon-source.tar.gz
+          if-no-files-found: error
+          retention-days: 7
+
+  wasm-std:
+    runs-on: ubuntu-22.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - id: rust
+        shell: bash
+        run: echo "version=$(cat tools/ci/rust-version)" >> "$GITHUB_OUTPUT"
+      - uses: dtolnay/rust-toolchain@b725eda525362e7cf34af9a7243cac1e3f01a7ec # stable, 2026-11
+        with:
+          toolchain: ${{ steps.rust.outputs.version }}
+          components: rust-src
+          targets: wasm32-unknown-unknown
+      - name: Build the shared wasm standard library
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p wasm-std
+          cargo run --locked -p cargo-horizon-mod -- wasm-std wasm-std/horizon-wasm-std.wasm
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: wasm-std
+          path: wasm-std/horizon-wasm-std.wasm
+          if-no-files-found: error
+          retention-days: 3
+
+  build:
+    needs: [prepare, wasm-std]
+    name: build ${{ matrix.name }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: linux
+            os: ubuntu-22.04
+            dir: horizon-linux-x86_64
+            asset: horizon-linux-x86_64.tar.gz
+            exe: ''
+            rustflags: ''
+          - name: windows
+            os: windows-latest
+            dir: horizon-windows-x64
+            asset: horizon-windows-x64.zip
+            setup_dir: horizon-launcher-setup-windows-x64
+            setup_asset: horizon-launcher-setup-windows-x64.zip
+            exe: .exe
+            rustflags: -C target-feature=+crt-static
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 120
+    env:
+      RUSTFLAGS: ${{ matrix.rustflags }}
+      # For the version checks and packaging below. The builds get only their own compile-time
+      # variable: game-build.yml sets HORIZON_VERSION and launcher.yml sets HORIZON_LAUNCHER_VERSION.
+      GAME_VERSION: ${{ needs.prepare.outputs.game_version }}
+      LAUNCHER_VERSION: ${{ needs.prepare.outputs.launcher_version }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          clean: true
+      - id: rust
+        shell: bash
+        run: echo "version=$(cat tools/ci/rust-version)" >> "$GITHUB_OUTPUT"
+      - uses: dtolnay/rust-toolchain@b725eda525362e7cf34af9a7243cac1e3f01a7ec # stable, 2026-11
+        with:
+          toolchain: ${{ steps.rust.outputs.version }}
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        if: runner.environment == 'github-hosted'
+        with:
+          shared-key: game-${{ matrix.name }}
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        if: runner.environment == 'github-hosted'
+        with:
+          workspaces: launcher
+          shared-key: launcher-${{ matrix.name }}
+      - name: Linux libraries the game and launcher link to
+        if: runner.os == 'Linux'
+        shell: bash
+        run: >-
+          bash tools/ci/install_launcher_deps.sh
+          libxkbcommon-x11-dev libwayland-dev libx11-xcb-dev libfontconfig-dev libvulkan-dev
+          libasound2-dev libudev-dev patchelf
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: wasm-std
+          path: wasm-std
+      - name: Build the official game, horizon-ctl, horizon-prepare and horizon-server
+        shell: bash
+        env:
+          # The release's version, built in (horizon_core::release): --version and user agents.
+          HORIZON_VERSION: ${{ needs.prepare.outputs.game_version }}
+        run: >-
+          cargo build --release --locked
+          -p horizon-official --bin horizon-official
+          -p horizon-ctl --bin horizon-ctl
+          -p horizon-prepare --bin horizon-prepare
+          -p horizon-server --bin horizon-server
+      - name: The official game is the game players get, under its name
+        shell: bash
+        run: cp -f "target/release/horizon-official${{ matrix.exe }}" "target/release/horizon-client${{ matrix.exe }}"
+      - name: Build the launcher
+        working-directory: launcher
+        shell: bash
+        env:
+          # The launcher's own version (launcher/src/backend.rs VERSION).
+          HORIZON_LAUNCHER_VERSION: ${{ needs.prepare.outputs.launcher_version }}
+        run: cargo build --release --locked
+      - name: Stage the bundled patched client
+        shell: bash
+        run: |
+          set -euo pipefail
+          rm -rf stage
+          bundle=stage/horizon-client
+          mkdir -p "$bundle"
+          for name in horizon-client horizon-ctl horizon-prepare horizon-server; do
+            cp "target/release/$name${{ matrix.exe }}" "$bundle/$name${{ matrix.exe }}"
+            test -s "$bundle/$name${{ matrix.exe }}"
+          done
+          cp wasm-std/horizon-wasm-std.wasm "$bundle/horizon-wasm-std.wasm"
+          test -s "$bundle/horizon-wasm-std.wasm"
+          : > "$bundle/.installed"
+          test -f "$bundle/.installed"
+          [[ ! -s "$bundle/.installed" ]]
+          if [[ "${{ matrix.name }}" == windows ]]; then
+            python tools/ci/fetch_dxc.py "$bundle"
+            for name in dxcompiler.dll DXC-LICENSE-MS.txt DXC-LICENSE-LLVM.txt DXC-NOTICE.txt; do
+              test -s "$bundle/$name"
+            done
+          fi
+      - name: Verify Windows executable architecture
+        if: runner.os == 'Windows'
+        shell: bash
+        run: |
+          python tools/check_pe_arch.py x64 \
+            launcher/target/release/horizon-launcher.exe \
+            stage/horizon-client/horizon-client.exe \
+            stage/horizon-client/horizon-ctl.exe \
+            stage/horizon-client/horizon-prepare.exe \
+            stage/horizon-client/horizon-server.exe
+      - name: Only expected libraries are linked
+        shell: bash
+        run: |
+          set -euo pipefail
+          if [[ "$RUNNER_OS" == Windows ]]; then
+            for file in launcher/target/release/horizon-launcher.exe stage/horizon-client/horizon-*.exe; do
+              python tools/check_imports.py "$file"
+            done
+          else
+            for name in horizon-client horizon-ctl horizon-prepare horizon-server; do
+              python3 tools/check_imports.py "stage/horizon-client/$name"
+            done
+          fi
+      - name: Baseline x86-64 CPUs only
+        shell: bash
+        run: |
+          set -euo pipefail
+          rustup component add llvm-tools
+          python=python3
+          [[ "$RUNNER_OS" == Windows ]] && python=python
+          "$python" tools/check_cpu_baseline.py \
+            "stage/horizon-client/horizon-client${{ matrix.exe }}" \
+            "stage/horizon-client/horizon-ctl${{ matrix.exe }}" \
+            "stage/horizon-client/horizon-prepare${{ matrix.exe }}" \
+            "stage/horizon-client/horizon-server${{ matrix.exe }}"
+      - name: Every program starts in scratch homes
+        shell: bash
+        run: |
+          set -euo pipefail
+          scratch="${RUNNER_TEMP//\\//}/horizon-third-party-build"
+          rm -rf "$scratch"
+          mkdir -p "$scratch"
+          export HORIZON_LAUNCHER_HOME="$scratch/launcher"
+          export HORIZON_HOME="$scratch/game"
+          export XDG_DATA_HOME="$scratch/data"
+          export XDG_CONFIG_HOME="$scratch/config"
+          export HORIZON_LAUNCHER_TRASH="$scratch/trash"
+          export HORIZON_LAUNCHER_CLIPBOARD="$scratch/clipboard"
+          export HORIZON_LAUNCHER_DESKTOP="$scratch/desktop"
+          export HORIZON_LAUNCHER_NO_SELF_UPDATE=1 HORIZON_NO_AUDIO=1
+          exe="${{ matrix.exe }}"
+          launcher="launcher/target/release/horizon-launcher$exe"
+          bundle="stage/horizon-client"
+          out=$("$launcher" --version | tr -d '\r')
+          echo "$out"
+          [[ "$out" == "horizon-launcher $LAUNCHER_VERSION" ]] || {
+            echo "::error::expected horizon-launcher $LAUNCHER_VERSION"; exit 1;
+          }
+          "$launcher" --help > "$scratch/launcher-help.txt"
+          "$bundle/horizon-client$exe" --help > "$scratch/game-help.txt" 2>&1
+          grep -Fq -- '--resources' "$scratch/game-help.txt"
+          "$bundle/horizon-ctl$exe" --help > /dev/null
+          "$bundle/horizon-prepare$exe" --help > "$scratch/prepare-help.txt"
+          grep -Fq -- '--minecraft-dir' "$scratch/prepare-help.txt"
+          for binary in horizon-prepare horizon-server; do
+            out=$("$bundle/$binary$exe" --version | tr -d '\r')
+            echo "$out"
+            [[ "$out" == "$binary $GAME_VERSION" ]] || {
+              echo "::error::expected $binary $GAME_VERSION"; exit 1;
+            }
+          done
+          rm -rf "$scratch"
+      - name: Unrelated DLLs cannot intercept launcher or setup startup
+        if: runner.os == 'Windows'
+        shell: bash
+        run: python tools/test_launcher_dll_search.py launcher/target/release/horizon-launcher.exe
+      - name: Package
+        shell: bash
+        run: |
+          set -euo pipefail
+          rm -rf dist out
+          mkdir -p dist out
+          copy_docs() {
+            local target=$1
+            cp LICENSE THIRD_PARTY_NOTICES.md "$target/"
+            cp packaging/PLAY.txt "$target/PLAY.txt"
+            cp -a LICENSES "$target/LICENSES"
+          }
+          root="dist/${{ matrix.dir }}"
+          mkdir -p "$root"
+          cp "launcher/target/release/horizon-launcher${{ matrix.exe }}" "$root/horizon-launcher${{ matrix.exe }}"
+          cp -a stage/horizon-client "$root/horizon-client"
+          copy_docs "$root"
+          if [[ "$RUNNER_OS" == Linux ]]; then
+            (cd dist && tar czf "../out/${{ matrix.asset }}" "${{ matrix.dir }}")
+            packaging/linux/appimage.sh \
+              "launcher/target/release/horizon-launcher" \
+              "$LAUNCHER_VERSION" out stage/horizon-client
+          else
+            setup_root="dist/${{ matrix.setup_dir }}"
+            mkdir -p "$setup_root"
+            cp "launcher/target/release/horizon-launcher.exe" "$setup_root/horizon-launcher-setup.exe"
+            cp -a stage/horizon-client "$setup_root/horizon-client"
+            copy_docs "$setup_root"
+            (cd dist && \
+              7z a -tzip "../out/${{ matrix.asset }}" "${{ matrix.dir }}" > /dev/null && \
+              7z a -tzip "../out/${{ matrix.setup_asset }}" "${{ matrix.setup_dir }}" > /dev/null)
+          fi
+          ls -l out
+      - name: Smoke test the packaged archives
+        shell: bash
+        run: |
+          set -euo pipefail
+          scratch="${RUNNER_TEMP//\\//}/horizon-third-party-package"
+          rm -rf "$scratch" smoke
+          mkdir -p "$scratch" smoke
+          export HORIZON_LAUNCHER_HOME="$scratch/launcher"
+          export HORIZON_HOME="$scratch/game"
+          export XDG_DATA_HOME="$scratch/data"
+          export XDG_CONFIG_HOME="$scratch/config"
+          export HORIZON_LAUNCHER_TRASH="$scratch/trash"
+          export HORIZON_LAUNCHER_CLIPBOARD="$scratch/clipboard"
+          export HORIZON_LAUNCHER_DESKTOP="$scratch/desktop"
+          export HORIZON_LAUNCHER_NO_SELF_UPDATE=1 HORIZON_NO_AUDIO=1
+          exe="${{ matrix.exe }}"
+          if [[ "$RUNNER_OS" == Linux ]]; then
+            test -s out/horizon-launcher-linux-x86_64.AppImage
+            tar xzf "out/${{ matrix.asset }}" -C smoke
+            root="smoke/${{ matrix.dir }}"
+            launcher="$root/horizon-launcher"
+            bundle="$root/horizon-client"
+            test -x "$launcher"
+            for name in horizon-client horizon-ctl horizon-prepare horizon-server; do
+              test -x "$bundle/$name"
+            done
+          else
+            7z x -y "out/${{ matrix.asset }}" -o"smoke" > /dev/null
+            7z x -y "out/${{ matrix.setup_asset }}" -o"smoke" > /dev/null
+            root="smoke/${{ matrix.dir }}"
+            launcher="$root/horizon-launcher.exe"
+            bundle="$root/horizon-client"
+            test -f "$launcher"
+            test -f "$bundle/horizon-client.exe"
+            test -f "$bundle/horizon-ctl.exe"
+          fi
+          for name in horizon-prepare horizon-server; do
+            test -s "$bundle/$name$exe"
+          done
+          test -s "$bundle/horizon-wasm-std.wasm"
+          test -f "$bundle/.installed"
+          [[ ! -s "$bundle/.installed" ]]
+          ! test -e "$bundle/.last-used"
+          for doc in LICENSE THIRD_PARTY_NOTICES.md PLAY.txt; do
+            test -s "$root/$doc"
+          done
+          test -d "$root/LICENSES"
+          out=$("$launcher" --version | tr -d '\r')
+          echo "$out"
+          [[ "$out" == "horizon-launcher $LAUNCHER_VERSION" ]] || {
+            echo "::error::expected horizon-launcher $LAUNCHER_VERSION"; exit 1;
+          }
+          "$bundle/horizon-client$exe" --help > "$scratch/game-help.txt" 2>&1
+          grep -Fq -- '--resources' "$scratch/game-help.txt"
+          "$bundle/horizon-ctl$exe" --help > /dev/null
+          for binary in horizon-prepare horizon-server; do
+            out=$("$bundle/$binary$exe" --version | tr -d '\r')
+            [[ "$out" == "$binary $GAME_VERSION" ]] || {
+              echo "::error::expected $binary $GAME_VERSION"; exit 1;
+            }
+          done
+          if [[ "$RUNNER_OS" == Windows ]]; then
+            for name in dxcompiler.dll DXC-LICENSE-MS.txt DXC-LICENSE-LLVM.txt DXC-NOTICE.txt; do
+              test -s "$bundle/$name"
+            done
+            setup_root="smoke/${{ matrix.setup_dir }}"
+            test -f "$setup_root/horizon-launcher-setup.exe"
+            for name in horizon-client horizon-ctl horizon-prepare horizon-server; do
+              test -s "$setup_root/horizon-client/$name.exe"
+            done
+            test -f "$setup_root/horizon-client/.installed"
+            for doc in LICENSE THIRD_PARTY_NOTICES.md PLAY.txt; do
+              test -s "$setup_root/$doc"
+            done
+            test -d "$setup_root/LICENSES"
+            setup="$scratch/install"
+            "$setup_root/horizon-launcher-setup.exe" setup --quiet --dir "$setup"
+            installed="$setup/Horizon Launcher"
+            [[ -f "$installed/horizon-launcher.exe" ]] || {
+              echo "::error::the setup copied no launcher"; exit 1;
+            }
+            for name in horizon-client horizon-ctl horizon-prepare horizon-server; do
+              test -s "$installed/horizon-client/$name.exe"
+            done
+            test -s "$installed/horizon-client/horizon-wasm-std.wasm"
+            test -f "$installed/horizon-client/.installed"
+            test -s "$installed/horizon-client/dxcompiler.dll"
+            out=$("$installed/horizon-launcher.exe" --version | tr -d '\r')
+            [[ "$out" == "horizon-launcher $LAUNCHER_VERSION" ]] || {
+              echo "::error::installed launcher reports $out"; exit 1;
+            }
+            # Uninstall removes the known bundle files and keeps what the player put there.
+            echo "player file" > "$installed/horizon-client/player-note.txt"
+            "$installed/horizon-launcher.exe" uninstall --quiet
+            [[ ! -e "$installed/horizon-launcher.exe" ]] || {
+              echo "::error::uninstall left the launcher"; exit 1;
+            }
+            [[ ! -e "$installed/horizon-client/horizon-client.exe" ]] || {
+              echo "::error::uninstall left the bundled game"; exit 1;
+            }
+            [[ -f "$installed/horizon-client/player-note.txt" ]] || {
+              echo "::error::uninstall removed a player file"; exit 1;
+            }
+            # A setup copied without its bundled client refuses to install.
+            missing="$scratch/missing"
+            mkdir -p "$missing"
+            cp "$setup_root/horizon-launcher-setup.exe" "$missing/"
+            if "$missing/horizon-launcher-setup.exe" setup --quiet --dir "$missing/install" > "$scratch/missing.log" 2>&1; then
+              echo "::error::the setup installed without its bundled client"; exit 1
+            fi
+            [[ ! -e "$missing/install/Horizon Launcher/horizon-client/.installed" ]] || {
+              echo "::error::an incomplete setup installed a bundle"; exit 1;
+            }
+          fi
+          rm -rf "$scratch" smoke
+      - name: Upload the Linux archive
+        if: runner.os == 'Linux'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: ${{ matrix.asset }}
+          path: out/${{ matrix.asset }}
+          if-no-files-found: error
+          retention-days: 7
+      - name: Upload the Linux AppImage
+        if: runner.os == 'Linux'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: horizon-launcher-linux-x86_64.AppImage
+          path: out/horizon-launcher-linux-x86_64.AppImage
+          if-no-files-found: error
+          retention-days: 7
+      - name: Upload the Windows archive
+        if: runner.os == 'Windows'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: ${{ matrix.asset }}
+          path: out/${{ matrix.asset }}
+          if-no-files-found: error
+          retention-days: 7
+      - name: Upload the Windows setup archive
+        if: runner.os == 'Windows'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: ${{ matrix.setup_asset }}
+          path: out/${{ matrix.setup_asset }}
+          if-no-files-found: error
+          retention-days: 7
+
+  dist:
+    needs: [prepare, build]
+    runs-on: ubuntu-22.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          path: dist
+          pattern: horizon-*
+          merge-multiple: true
+      - name: Checksums and the corresponding source
+        working-directory: dist
+        shell: bash
+        run: |
+          set -euo pipefail
+          for file in \
+            horizon-source.tar.gz \
+            horizon-linux-x86_64.tar.gz \
+            horizon-launcher-linux-x86_64.AppImage \
+            horizon-windows-x64.zip \
+            horizon-launcher-setup-windows-x64.zip; do
+            [[ -s "$file" ]] || { echo "::error::$file was not built"; exit 1; }
+          done
+          find . -maxdepth 1 -type f ! -name SHA256SUMS -printf '%f\n' | LC_ALL=C sort | xargs sha256sum > SHA256SUMS
+          sha256sum -c SHA256SUMS
+          cat SHA256SUMS
+          {
+            echo "### Third-party build (dry run, publishes nothing)"
+            echo
+            echo "- Commit: \`$GITHUB_SHA\`"
+            echo "- Corresponding source: \`horizon-source.tar.gz\`"
+            echo
+            echo '```'
+            cat SHA256SUMS
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: third-party-dist
+          path: dist/
+          if-no-files-found: error
+          retention-days: 14

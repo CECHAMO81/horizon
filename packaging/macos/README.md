@@ -1,10 +1,12 @@
 # The macOS launcher: Horizon.app in a .dmg
 
-`package.sh BINARY VERSION OUTDIR` (run by `.github/workflows/launcher.yml` on macOS) makes:
+`package.sh BINARY VERSION OUTDIR [arm64|x64] [BUNDLE]` (run by `.github/workflows/launcher.yml`
+on macOS, or locally) makes:
 
 - `Horizon.app`: `Contents/MacOS/horizon-launcher`, `Contents/Info.plist` (this folder's, bundle
   id `dev.horizon.launcher`, macOS 11 or later), `Contents/Resources/horizon.icns`
-  (`packaging/icons`, from `cargo run -p xtask -- icons`).
+  (`packaging/icons`, from `cargo run -p xtask -- icons`), and the licence and notices
+  (`Contents/Resources/{LICENSE,LICENSES,THIRD_PARTY_NOTICES.md,PLAY.txt}`).
 - `horizon-launcher-macos-arm64.dmg`: the installer. Opening it shows the app and a link to
   Applications over `background.png` / `background@2x.png` (drawn from `background.html`); the
   player drags one onto the other. Built by [dmgbuild](https://github.com/dmgbuild/dmgbuild),
@@ -13,6 +15,29 @@
   itself from this: inside Horizon.app it replaces the whole bundle (copied beside it, then
   swapped in by renaming, then restarted); a bare `horizon-launcher` binary, as launchers before
   the app shipped, finds the binary inside the zip and replaces only itself.
+
+## Fork packages: bundled patched client
+
+This fork's `package.sh` requires its matching patched game folder and packages it inside
+`Horizon.app/Contents/MacOS/horizon-client/`, where the launcher finds it beside itself:
+
+- `horizon-client`, `horizon-ctl`, `horizon-prepare`, `horizon-server`,
+  `horizon-wasm-std.wasm` and the zero-length `.installed` completion marker. A nested
+  `Horizon.app` (built from `GameInfo.plist`, bundle id `dev.horizon.game`) wraps the game and
+  its companion programs for the Dock and Cmd+Tab.
+- The BUNDLE argument, or `HORIZON_CLIENT_BUNDLE`, names the complete bundle; by default it is
+  `horizon-client/` beside BINARY. The script refuses a missing or incomplete bundle and checks
+  every program's Mach-O architecture matches the package.
+- Programs are signed inside out (loose bundle programs, nested app, then outer `Horizon.app`)
+  without `--deep`; with `MACOS_SIGN_IDENTITY` the nested app is notarized too and both the zip
+  and dmg carry the outer app's notarized signature. The script smoke-tests the launcher's
+  `--version`, the bundled game's `--help` accepting `--resources`, and `horizon-ctl --help`, and
+  checks the licence and notices are in `Horizon.app/Contents/Resources/`.
+
+A packaged fork launcher never falls back to an unpatched version's game binary when the bundle
+is missing; it reports the missing component and asks to reinstall. `HORIZON_GAME_BIN` still
+overrides the client for testing. This fork's dry-run build workflow currently targets Linux
+x86_64 and Windows x64; macOS packages are built locally with this script.
 
 ## The command line tool
 

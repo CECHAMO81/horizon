@@ -4,20 +4,49 @@
 # libraries stay the machine's (see `system_library`): a Vulkan driver or a glibc from another
 # machine cannot be packaged.
 #
-#   packaging/linux/appimage.sh BINARY VERSION OUTDIR
+#   packaging/linux/appimage.sh BINARY VERSION OUTDIR [BUNDLE]
+#
+# BUNDLE is this fork's complete bundled patched game folder (HORIZON_CLIENT_BUNDLE overrides it).
+# By default it is the `horizon-client` folder beside BINARY. It is required: a packaged launcher
+# without its matching patched client refuses to start the game. It is copied to
+# usr/bin/horizon-client beside the installed launcher, with its `.installed` completion marker.
 #
 # Needs patchelf, and appimagetool: the AppImage project's, 1.9.1 by default, downloaded here and checked against
 # its SHA-256 ($APPIMAGETOOL names one already on the machine, as the .dmg build takes $DMGBUILD).
 # It runs without FUSE (`--appimage-extract-and-run`), so a runner needs none.
 #
 # The launcher updates itself by replacing the file $APPIMAGE names (launcher/src/backend.rs,
-# LAUNCHER_APPIMAGE_ASSET); its menu entry starts that file, not the copy in the image's mount
-# (launcher/src/desktop.rs). Both only work for an AppImage built here.
+# LAUNCHER_APPIMAGE_ASSET); a fork build does not replace itself. Its menu entry starts that file, not the copy in the
+# image's mount (launcher/src/desktop.rs).
 set -euo pipefail
 here=$(cd "$(dirname "$0")" && pwd)
 binary=$(cd "$(dirname "$1")" && pwd)/$(basename "$1")
 version=$2
 out=$(mkdir -p "$3" && cd "$3" && pwd)
+if [[ -n "${4:-}" ]]; then
+  bundle=$4
+elif [[ -n "${HORIZON_CLIENT_BUNDLE:-}" ]]; then
+  bundle=$HORIZON_CLIENT_BUNDLE
+else
+  bundle=$(dirname "$binary")/horizon-client
+fi
+[[ -d "$bundle" ]] || {
+  echo "error: the bundled patched game folder $bundle is missing (pass BUNDLE or set HORIZON_CLIENT_BUNDLE)" >&2
+  exit 1
+}
+bundle=$(cd "$bundle" && pwd)
+for name in horizon-client horizon-ctl horizon-prepare horizon-server horizon-wasm-std.wasm .installed; do
+  [[ -f "$bundle/$name" ]] || {
+    echo "error: incomplete bundled game folder $bundle: $name is missing" >&2
+    exit 1
+  }
+done
+for name in horizon-client horizon-ctl horizon-prepare horizon-server; do
+  [[ -x "$bundle/$name" ]] || {
+    echo "error: bundled game program $bundle/$name is not executable" >&2
+    exit 1
+  }
+done
 name=horizon-launcher-linux-x86_64.AppImage
 
 work=$(mktemp -d)
@@ -26,9 +55,15 @@ appdir=$work/AppDir
 mkdir -p "$appdir/usr/bin" "$appdir/usr/lib" \
   "$appdir/usr/share/applications" "$appdir/usr/share/icons"
 
-# The program.
+# The program and the patched game bundle beside it.
 cp "$binary" "$appdir/usr/bin/horizon-launcher"
 chmod 755 "$appdir/usr/bin/horizon-launcher"
+cp -a "$bundle" "$appdir/usr/bin/horizon-client"
+rm -f "$appdir/usr/bin/horizon-client/.last-used"
+chmod 755 "$appdir/usr/bin/horizon-client"/horizon-client \
+  "$appdir/usr/bin/horizon-client"/horizon-ctl \
+  "$appdir/usr/bin/horizon-client"/horizon-prepare \
+  "$appdir/usr/bin/horizon-client"/horizon-server
 
 # Both places: AppRun's, and the one desktop environments read once the image is unpacked.
 cp "$here/horizon-launcher.desktop" "$appdir/horizon-launcher.desktop"
@@ -36,6 +71,13 @@ cp "$here/horizon-launcher.desktop" "$appdir/usr/share/applications/horizon-laun
 cp -R "$here/../icons/hicolor/." "$appdir/usr/share/icons/hicolor/"
 cp "$here/../icons/hicolor/512x512/apps/horizon.png" "$appdir/horizon.png"
 ln -s horizon.png "$appdir/.DirIcon"
+
+# The licence, notices and playing notes travel inside the image as well.
+docdir=$appdir/usr/share/doc/horizon
+mkdir -p "$docdir"
+cp "$here/../../LICENSE" "$here/../../THIRD_PARTY_NOTICES.md" "$docdir/"
+cp "$here/../../packaging/PLAY.txt" "$docdir/PLAY.txt"
+cp -a "$here/../../LICENSES" "$docdir/LICENSES"
 
 # Runs the packaged binary. It finds the packaged libraries through its own run path (set below),
 # not LD_LIBRARY_PATH, which every program it starts (the game, a browser, a file manager) would
@@ -102,6 +144,18 @@ missing=$(ldd "$appdir/usr/bin/horizon-launcher" | grep "not found" || true)
 [[ -z "$missing" ]] || {
   echo "error: the launcher links libraries this machine does not have:" >&2
   echo "$missing" >&2
+  exit 1
+}
+
+# The bundled patched client starts: --help prints before any window or GPU is needed.
+"$appdir/usr/bin/horizon-client/horizon-client" --help > "$work/game-help.txt" 2>&1 || {
+  echo "error: the bundled game client does not start with --help" >&2
+  cat "$work/game-help.txt" >&2
+  exit 1
+}
+grep -Fq -- '--resources' "$work/game-help.txt" || {
+  echo "error: the bundled game client does not accept --resources" >&2
+  cat "$work/game-help.txt" >&2
   exit 1
 }
 

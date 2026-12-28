@@ -78,18 +78,50 @@ as it would in a launcher that uses authlib-injector. Microsoft sessions keep `"
 and the Microsoft discovery flow.
 
 Upstream Horizon `26.3` (the game shipped alongside launcher 0.2.110) accepts only `msa` sessions
-in `crates/horizon-client-render/src/auth.rs` and has no Yggdrasil join flow. To play the native
-client online with a third-party account, run a build of `horizon-client` that has the
-third-party session support described above (for example the patched legacy build), while the
-selected version supplies the prepared resources:
+in `crates/horizon-client-render/src/auth.rs` and has no Yggdrasil join flow. This fork therefore
+ships the patched game build bundled with its launcher:
 
-    HORIZON_GAME_BIN=/path/to/patched/horizon-client horizon-launcher
+- The launcher looks for a `horizon-client/` folder beside itself containing `horizon-client`,
+  `horizon-ctl`, `horizon-prepare`, `horizon-server`, `horizon-wasm-std.wasm` and the zero-length
+  `.installed` completion marker. It uses that bundled game for native Play, server setup and its
+  companion programs while the selected installed version still supplies the prepared resources.
+  A packaged fork launcher refuses to fall back to an unpatched installed game if its bundle is
+  missing or incomplete.
+- Linux `horizon-linux-x86_64.tar.gz` extracts to `horizon-linux-x86_64/` with `horizon-launcher`
+  beside `horizon-client/`, and the AppImage places the same folder under `usr/bin/horizon-client`
+  beside the launcher. Windows `horizon-windows-x64.zip` has `horizon-launcher.exe` beside the
+  same folder (including Microsoft's `dxcompiler.dll` and its licence files); the setup archive
+  `horizon-launcher-setup-windows-x64.zip` holds `horizon-launcher-setup.exe` beside
+  `horizon-client/`, which the installer copies and validates. Every archive carries `LICENSE`,
+  `LICENSES/`, `THIRD_PARTY_NOTICES.md` and `PLAY.txt`; the AppImage keeps them in
+  `usr/share/doc/horizon`, and the macOS `Horizon.app` in `Contents/Resources/`.
+- `HORIZON_GAME_BIN=/path/to/patched/horizon-client` still explicitly overrides the game binary
+  (for a legacy or locally built patched client) while keeping the selected version's prepared
+  resources; Play in the window and `horizon-launcher play` both honour it. An imported build
+  (**Import a game build…**, `horizon-launcher import-build`) works too without the environment
+  variable. Singleplayer and LAN play do not need the session server; online-mode servers need a
+  game build with the Yggdrasil join.
+- This fork does not replace itself: self-update is disabled in the launcher, so an upstream
+  launcher or Nightly update cannot silently restore an unpatched game binary. Reinstall from a
+  newer fork package to update.
 
-The launcher keeps the selected version's resources, passes `--session-file` and `--resources` as
-usual, and starts the program named by `HORIZON_GAME_BIN` (also used by Play in the window and
-by `horizon-launcher play`). An imported build (**Import a game build…**, `horizon-launcher
-import-build`) works the same way without the environment variable. Singleplayer and LAN play do
-not need the session server; online-mode servers need a game build with the Yggdrasil join.
+The fork's packages are built by the manual, dry-run-only
+`.github/workflows/third-party.yml` workflow on GitHub-hosted Linux x86_64 and Windows x64
+runners. It publishes nothing; each run keeps the archives, their `SHA256SUMS` and
+`horizon-source.tar.gz`, the exact source of the built binaries, together as the
+`third-party-dist` artifact (LGPL-3.0 corresponding source). You can also build locally:
+
+    cargo build --release --locked -p horizon-official --bin horizon-official \
+      -p horizon-ctl --bin horizon-ctl -p horizon-prepare --bin horizon-prepare \
+      -p horizon-server --bin horizon-server
+    cargo run --locked -p cargo-horizon-mod -- wasm-std wasm-std/horizon-wasm-std.wasm
+    (cd launcher && cargo build --release --locked)
+
+then stage `horizon-client/` (renaming `horizon-official` to `horizon-client`, adding the wasm
+standard library and an empty `.installed`) beside the launcher binary. Local builds from a Cargo
+target tree may fall back to an installed version's game when no bundle is staged; packaged fork
+builds never do. The macOS packaging script (`packaging/macos/package.sh`) accepts the same bundle
+and wraps it in a nested signed `Horizon.app`.
 
 ## Minecraft: Java Edition instances
 
