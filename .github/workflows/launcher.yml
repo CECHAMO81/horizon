@@ -117,6 +117,8 @@ env:
 
 jobs:
   decide:
+    # The fork publishes its own launcher (third-party.yml): never let upstream's release automation run there.
+    if: github.repository == 'horizon-rust/horizon'
     runs-on: ubuntu-latest
     timeout-minutes: 10
     outputs:

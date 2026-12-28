@@ -53,7 +53,7 @@ jobs:
     concurrency:
       group: crowdin
       cancel-in-progress: false
-    if: vars.CROWDIN_ENABLED == 'true'
+    if: github.repository == 'horizon-rust/horizon' && vars.CROWDIN_ENABLED == 'true'
     runs-on: blacksmith-2vcpu-ubuntu-2404
     timeout-minutes: 45
     steps:
