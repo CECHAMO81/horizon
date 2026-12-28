@@ -783,6 +783,10 @@ impl Launcher {
     /// `for_minimum`: the restart for links.json's `min_launcher`, which the launcher it starts
     /// doesn't repeat (`update_handoff::MIN_RESTARTED_ENV`).
     fn hand_over_launcher_update(&mut self, for_minimum: bool, cx: &mut App) {
+        if !backend::self_update_allowed() {
+            self.self_update = SelfUpdate::Idle;
+            return;
+        }
         match horizon_launcher::update_handoff::start_now(for_minimum) {
             Ok(true) => {
                 servers_page::keep_running_through_update();
@@ -822,6 +826,9 @@ impl Launcher {
     /// (`min_launcher`).
     pub(crate) fn follow_min_launcher(&mut self, cx: &mut App) {
         use horizon_launcher::min_launcher::{self, Now};
+        if !backend::self_update_allowed() {
+            return;
+        }
         let now = Now {
             self_update_allowed: backend::self_update_allowed(),
             package_managed: backend::package_managed_launcher(),

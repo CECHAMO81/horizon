@@ -84,7 +84,7 @@ pub fn client_leaving_unsaved(
     let index_step = PlayStepTimer::start("syncing the registry index");
     crate::browser::horizon::before_play(&game_home());
     index_step.done();
-    let mut cmd = client_command(tag);
+    let mut cmd = client_command(tag)?;
     let mut recheck = None;
     if let Some(session) = session {
         recheck = session.recheck;

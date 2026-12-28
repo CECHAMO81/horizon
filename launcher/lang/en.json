@@ -2314,5 +2314,7 @@
   "littleskin, ely.by, or a URL": "littleskin, ely.by, or a URL",
   "online servers too": "online servers too",
   "{name}'s skin": "{name}'s skin",
-  "{service} account": "{service} account"
+  "{service} account": "{service} account",
+  "This Horizon build does not replace itself.": "This Horizon build does not replace itself.",
+  "This Horizon launcher is missing its bundled game component {name} in {path}. Reinstall the launcher.": "This Horizon launcher is missing its bundled game component {name} in {path}. Reinstall the launcher."
 }

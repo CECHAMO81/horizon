@@ -17,12 +17,6 @@ pub const PREFIX: &str = "game_";
 /// horizon-ctl tools the launcher covers itself: `play` starts the game.
 const HIDDEN: &[&str] = &["launch"];
 
-const CTL: &str = if cfg!(windows) {
-    "horizon-ctl.exe"
-} else {
-    "horizon-ctl"
-};
-
 /// The control endpoint of a game started by `play`: a Unix socket, or on Windows the
 /// file naming a localhost port and its token. The game chmods a Unix socket 0600 on bind
 /// and refuses a data folder others can write to, so neither the socket nor its folder
@@ -215,10 +209,7 @@ impl GameTools {
     }
 
     fn start_on(tag: &str, target: Target<'_>) -> Result<Self, String> {
-        let ctl = backend::version_dir(tag).join(CTL);
-        if !ctl.exists() {
-            return Err(format!("{tag} has no {CTL}"));
-        }
+        let ctl = backend::control_program(tag)?;
         let mut command = horizon_launcher::process::command(&ctl);
         let (endpoint, guard) = match target {
             Target::Endpoint(path) => {

@@ -230,7 +230,7 @@ impl Session {
         let slot = backend::data_dir()
             .join("agent-runtime")
             .join(format!("{:x}", Sha256::digest(instance.id.as_bytes())));
-        let mut cmd = backend::client_command_in(&tag, slot);
+        let mut cmd = backend::client_command_in(&tag, slot)?;
         if developer {
             developer_offline::mark(&mut cmd);
         }

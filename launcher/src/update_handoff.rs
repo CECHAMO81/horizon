@@ -128,6 +128,11 @@ pub fn on_close() {
 /// the restart is the one for links.json's `min_launcher` ([`MIN_RESTARTED_ENV`]).
 pub fn start_now(for_minimum: bool) -> Result<bool, String> {
     let staged = PENDING.lock().unwrap_or_else(|e| e.into_inner()).take();
+    if !backend::self_update_allowed() {
+        // Dropping an unhanded-over PendingUpdate removes its stage.
+        drop(staged);
+        return Err("This Horizon build does not replace itself.".into());
+    }
     match staged {
         Some(pending) => pending
             .hand_over(|staged| spawn_installer(staged, true, for_minimum))
@@ -248,6 +253,10 @@ pub fn run() -> Option<i32> {
     let args: Vec<OsString> = std::env::args_os().skip(1).collect();
     if args.first()? != COMMAND {
         return None;
+    }
+    if !backend::self_update_allowed() {
+        eprintln!("This Horizon build does not replace itself.");
+        return Some(1);
     }
     let sha256 = std::env::var(SHA256_ENV).unwrap_or_default();
     let Some(request) = parse(args, sha256) else {
@@ -624,6 +633,9 @@ fn record_failure(tag: &str, error: &str) {
 pub fn take_failure() -> Option<String> {
     let text = fs::read_to_string(failure_file()).ok()?;
     let _ = fs::remove_file(failure_file());
+    if !backend::self_update_allowed() {
+        return None;
+    }
     failure_to_show(&text, backend::VERSION)
 }
 

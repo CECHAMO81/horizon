@@ -1055,6 +1055,103 @@ fn hosting_refuses_to_refresh_a_runtime_set_up_for_another_minecraft_version() {
 }
 
 #[test]
+fn bundled_server_is_copied_while_installed_resources_and_lock_stay() {
+    let root = scratch("bundled-server");
+    let versions = root.join("versions");
+    let version = versions.join("v0.3.3");
+    let bundle = root.join("horizon-client");
+    let rt = root.join("runtime");
+
+    fs::create_dir_all(version.join(".local/horizon-client/26.3")).unwrap();
+    fs::write(
+        version.join(".local/horizon-client/26.3/horizon-resources.json"),
+        r#"{"from":"version"}"#,
+    )
+    .unwrap();
+    write_registry_report(&version.join(".local/horizon-client/26.3"));
+    write_research_lock(&version, "26.3");
+    assert!(!version.join(PROGRAM).exists());
+
+    fs::create_dir_all(bundle.join("nested")).unwrap();
+    fs::write(bundle.join(backend::CLIENT), "bundled-client").unwrap();
+    fs::write(bundle.join(PROGRAM), "bundled-server").unwrap();
+    fs::write(bundle.join(backend::CTL), "bundled-ctl").unwrap();
+    fs::write(bundle.join("horizon-prepare"), "bundled-prepare").unwrap();
+    fs::write(bundle.join("horizon-wasm-std.wasm"), "wasm").unwrap();
+    fs::write(bundle.join("nested/file"), "nested").unwrap();
+    fs::write(bundle.join(backend::COMPLETE), "").unwrap();
+    fs::write(bundle.join(".last-used"), "").unwrap();
+    fs::write(
+        bundle.join("research-lock.json"),
+        r#"{"minecraft":{"version":"26.4.1"}}"#,
+    )
+    .unwrap();
+
+    set_up_from_versions_with_bundle(&rt, &versions, &bundle, "v0.3.3").unwrap();
+    let release = rt.join("current");
+    assert_eq!(
+        fs::read_to_string(release.join(PROGRAM)).unwrap(),
+        "bundled-server"
+    );
+    assert_eq!(
+        fs::read_to_string(release.join(backend::CLIENT)).unwrap(),
+        "bundled-client"
+    );
+    assert_eq!(
+        fs::read_to_string(release.join("nested/file")).unwrap(),
+        "nested"
+    );
+    assert_eq!(
+        fs::read_to_string(release.join("research-lock.json")).unwrap(),
+        r#"{"minecraft":{"version":"26.3"}}"#
+    );
+    assert!(!release.join(backend::CTL).exists());
+    assert!(!release.join(".last-used").exists());
+    assert!(release.join(backend::COMPLETE).is_file());
+    assert_eq!(
+        fs::read_to_string(game_files(&rt, "26.3").join("horizon-resources.json")).unwrap(),
+        r#"{"from":"version"}"#
+    );
+    assert!(game_files_ready_in(&rt));
+
+    fs::remove_dir_all(&root).unwrap();
+}
+
+#[test]
+fn hosting_requires_a_server_in_the_version_or_bundle() {
+    let root = scratch("no-server-anywhere");
+    let versions = root.join("versions");
+    let version = versions.join("v0.3.3");
+    let bundle = root.join("horizon-client");
+    let rt = root.join("runtime");
+    fs::create_dir_all(version.join(".local/horizon-client/26.3")).unwrap();
+    fs::write(
+        version.join(".local/horizon-client/26.3/horizon-resources.json"),
+        "{}",
+    )
+    .unwrap();
+    write_registry_report(&version.join(".local/horizon-client/26.3"));
+    write_research_lock(&version, "26.3");
+
+    let err = set_up_from_versions_with_bundle(&rt, &versions, &bundle, "v0.3.3").unwrap_err();
+    assert!(err.contains("has no server program"), "{err}");
+
+    // A bundle marker without the server program is not enough.
+    fs::create_dir_all(&bundle).unwrap();
+    fs::write(bundle.join(backend::COMPLETE), "").unwrap();
+    let err = set_up_from_versions_with_bundle(&rt, &versions, &bundle, "v0.3.3").unwrap_err();
+    assert!(err.contains("has no server program"), "{err}");
+
+    fs::write(bundle.join(PROGRAM), "bundled-server").unwrap();
+    set_up_from_versions_with_bundle(&rt, &versions, &bundle, "v0.3.3").unwrap();
+    assert_eq!(
+        fs::read_to_string(rt.join("current").join(PROGRAM)).unwrap(),
+        "bundled-server"
+    );
+    fs::remove_dir_all(&root).unwrap();
+}
+
+#[test]
 fn a_server_command_refuses_the_game_home() {
     let refused = command(&crate::backend::game_home(), &["status"]).unwrap_err();
     assert!(refused.contains("Horizon"), "{refused}");

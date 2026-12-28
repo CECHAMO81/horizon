@@ -289,7 +289,8 @@ fn ask_game(tag: String) -> Option<Vec<String>> {
     if cfg!(test) {
         return test_game(&tag);
     }
-    let mut game = crate::process::command(crate::backend::client_program(&tag));
+    let program = crate::backend::client_program(&tag).ok()?;
+    let mut game = crate::process::command(program);
     game.arg("--launch-api");
     reply(game, PATIENCE, |reply| lines_of(reply).is_some()).and_then(|reply| lines_of(&reply))
 }

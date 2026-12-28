@@ -2428,5 +2428,7 @@
   "{name}'s skin": "{name} 的皮肤",
   "{service} account": "{service} 账户",
   "Sign in with a Microsoft account that owns Minecraft: Java Edition, or an account on a third-party service, to play": "登录拥有 Minecraft: Java Edition 的 Microsoft 账户或第三方服务账户，即可开始游戏",
-  "This build of the launcher has no Microsoft sign-in (HORIZON_MSA_CLIENT_ID). Sign in with a third-party service account instead.": "此版本启动器未配置 Microsoft 登录（HORIZON_MSA_CLIENT_ID）。请改用第三方服务账户登录。"
+  "This build of the launcher has no Microsoft sign-in (HORIZON_MSA_CLIENT_ID). Sign in with a third-party service account instead.": "此版本启动器未配置 Microsoft 登录（HORIZON_MSA_CLIENT_ID）。请改用第三方服务账户登录。",
+  "This Horizon build does not replace itself.": "此 Horizon 构建不会自行替换。",
+  "This Horizon launcher is missing its bundled game component {name} in {path}. Reinstall the launcher.": "此 Horizon 启动器缺少其捆绑的游戏组件 {name}（位于 {path}）。请重新安装启动器。"
 }

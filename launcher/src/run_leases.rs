@@ -158,12 +158,53 @@ pub(crate) fn shared(command: &Command) -> Result<Vec<Claim>, Error> {
         fs::create_dir_all(&logs).map_err(|error| naming(&logs, Error::from(error)))?;
         paths.push(canonical(&logs)?);
     }
+    // Source-derived trees outside the launcher's own folders (the bundled immutable client,
+    // its read-only parent, a development build beside the target tree) are leased but never
+    // stamped: `.last-used` would fail on a read-only or signed install and has no meaning
+    // outside the folders the launcher's cleanup owns.
+    let mut unstamped = Vec::new();
+    let lease_source = |path: std::path::PathBuf,
+                        paths: &mut Vec<_>,
+                        unstamped: &mut Vec<_>|
+     -> Result<(), Error> {
+        let path = canonical(&path)?;
+        if !launcher_owned(&path) {
+            unstamped.push(path.clone());
+        }
+        paths.push(path);
+        Ok(())
+    };
     if let Some(source) = source {
         let source = canonical(source)?;
         if let Some(parent) = source.parent() {
-            paths.push(parent.to_owned());
+            lease_source(parent.to_owned(), &mut paths, &mut unstamped)?;
         }
-        paths.push(source);
+        #[cfg(target_os = "macos")]
+        {
+            let app = source.join(crate::game_app::APP).join("Contents/MacOS");
+            if app.is_dir() {
+                lease_source(app, &mut paths, &mut unstamped)?;
+            }
+        }
+        lease_source(source, &mut paths, &mut unstamped)?;
+    }
+    if let Ok(Some(game)) = game_snapshot(command) {
+        let program = std::path::PathBuf::from(game.get_program());
+        let cwd = command.get_current_dir().unwrap_or(Path::new("."));
+        let image = if program.is_absolute() {
+            program
+        } else {
+            cwd.join(program)
+        };
+        if let Some(parent) = image
+            .canonicalize()
+            .ok()
+            .and_then(|image| image.parent().map(Path::to_owned))
+        {
+            if let Ok(parent) = parent.canonicalize() {
+                lease_source(parent, &mut paths, &mut unstamped)?;
+            }
+        }
     }
     paths = paths
         .into_iter()
@@ -184,7 +225,9 @@ pub(crate) fn shared(command: &Command) -> Result<Vec<Claim>, Error> {
         return Ok(claims);
     }
     for path in &paths {
-        stamp(path)?;
+        if !unstamped.contains(path) {
+            stamp(path)?;
+        }
     }
     for path in paths {
         claims.push(
@@ -429,14 +472,13 @@ fn write_launch_failure(
     record_launch_path(&mut file, "program", Path::new(command.get_program()))?;
     let cwd = std::path::absolute(command.get_current_dir().unwrap_or(Path::new(".")))?;
     record_launch_path(&mut file, "working directory", &cwd)?;
-    // Snapshotting may fail before exec: report completion-marker candidates, not only
-    // the executable whose name used to hide all of these distinct failures.
+    // Snapshotting may fail before exec: report completion-marker candidates along the image's
+    // ancestors, both inside the launcher's data and in a bundled install (or its macOS app).
     let image = cwd.join(command.get_program());
-    let data = crate::backend::data_dir();
     for parent in image
         .ancestors()
         .skip(1)
-        .take_while(|path| path.starts_with(&data))
+        .filter(|path| path.parent().is_some())
     {
         record_launch_path(
             &mut file,

@@ -481,6 +481,30 @@ pub(crate) const CLIENT: &str = if cfg!(windows) {
     "horizon-client"
 };
 
+/// The folder beside the launcher that holds the patched game build this fork ships with.
+pub const BUNDLE_DIR: &str = "horizon-client";
+
+pub(crate) const CTL: &str = if cfg!(windows) {
+    "horizon-ctl.exe"
+} else {
+    "horizon-ctl"
+};
+
+pub(crate) const PREPARER_PROGRAM: &str = if cfg!(windows) {
+    "horizon-prepare.exe"
+} else {
+    "horizon-prepare"
+};
+
+pub(crate) const SERVER_PROGRAM: &str = if cfg!(windows) {
+    "horizon-server.exe"
+} else {
+    "horizon-server"
+};
+
+#[cfg_attr(not(windows), allow(dead_code))]
+pub(crate) const WASM_STD: &str = "horizon-wasm-std.wasm";
+
 /// The agent `url` is fetched with: the launcher's own user agent, through the player's proxy when
 /// one is set (`proxy`), over https only (plain http only on the loopback, for test fixtures).
 pub(crate) fn agent(url: &str) -> ureq::Agent {
@@ -2353,6 +2377,7 @@ fn prepare_game_caches(tag: &str) -> std::io::Result<()> {
         return Ok(());
     }
     let status = client_command(tag)
+        .map_err(std::io::Error::other)?
         .arg("--warm-cache")
         .stdin(std::process::Stdio::null())
         .stdout(std::process::Stdio::null())
@@ -2750,12 +2775,14 @@ fn python(stop: &prepare_job::Stop<'_>) -> Option<&'static str> {
 
 /// The version's horizon-prepare binary, when it ships one.
 fn preparer_binary(dir: &Path) -> Option<PathBuf> {
-    let binary = dir.join(if cfg!(windows) {
-        "horizon-prepare.exe"
-    } else {
-        "horizon-prepare"
-    });
+    let binary = dir.join(PREPARER_PROGRAM);
     binary.is_file().then_some(binary)
+}
+
+/// The patched horizon-prepare this launcher ships, used only when the selected version lacks
+/// a suitable preparer of its own.
+fn bundled_preparer() -> Option<PathBuf> {
+    bundled_component(PREPARER_PROGRAM)
 }
 
 /// Downloads the pinned version from Mojang into `dir` when an account in the launcher owns
@@ -3184,7 +3211,8 @@ fn preparer(
         .join("versions")
         .join(&version)
         .join(format!("{version}.json"));
-    let binary = preparer_binary(&dir);
+    let version_binary = preparer_binary(&dir);
+    let binary = version_binary.clone().or_else(bundled_preparer);
     let python = match binary {
         Some(_) => None,
         None => Some(python(stop).ok_or(
@@ -3253,8 +3281,9 @@ fn preparer(
     }
 
     if let Some(binary) = binary {
-        if prepare::sources_sha256(&dir.join(PREPARER_CRATE)).as_deref()
-            == Some(prepare::SOURCES_SHA256)
+        if version_binary.is_some()
+            && prepare::sources_sha256(&dir.join(PREPARER_CRATE)).as_deref()
+                == Some(prepare::SOURCES_SHA256)
         {
             let mut cmd = prepare_job::linked(&dir, &minecraft)?;
             cmd.arg(java_home);
@@ -3321,6 +3350,29 @@ fn external_prepare_commands(
     (prepare, sounds)
 }
 
+/// Whether `binary` advertises `horizon-prepare sounds` and can run here.
+fn supports_sounds(binary: &Path, stop: &prepare_job::Stop<'_>) -> bool {
+    let mut cmd = crate::process::command(binary);
+    cmd.arg("--help");
+    let mut supported = false;
+    let mut check = |stderr: bool, line: String| {
+        supported |= !stderr && line.contains("horizon-prepare sounds");
+    };
+    prepare_job::execute(cmd, Some(&mut check), stop).is_ok() && supported
+}
+
+/// `horizon-prepare sounds` for the version folder `dir`, from the Minecraft files in `minecraft`.
+fn sounds_command(binary: &Path, dir: &Path, minecraft: &Path) -> Command {
+    let mut cmd = crate::process::command(binary);
+    cmd.current_dir(dir)
+        .arg("sounds")
+        .arg("--root")
+        .arg(dir)
+        .arg("--minecraft-dir")
+        .arg(minecraft);
+    cmd
+}
+
 /// Copies the pinned version's sounds from the player's own launcher install into the version's
 /// resources (`horizon-prepare sounds`), each line to `log`. Sound is optional, so a launcher
 /// install without them is a line in the log, never a failed preparation. The version's own
@@ -3334,15 +3386,23 @@ fn sounds(
     stop: &prepare_job::Stop<'_>,
 ) {
     let dir = version_dir(tag);
-    let external = external.filter(|sounds| {
-        let mut cmd = crate::process::command(sounds.get_program());
-        cmd.arg("--help");
-        let mut supported = false;
-        let mut check = |stderr: bool, line: String| {
-            supported |= !stderr && line.contains("horizon-prepare sounds");
-        };
-        prepare_job::execute(cmd, Some(&mut check), stop).is_ok() && supported
-    });
+    let own = prepare::sources_sha256(&dir.join(PREPARER_CRATE)).as_deref()
+        == Some(prepare::SOURCES_SHA256);
+    let external = if own {
+        None
+    } else {
+        external.filter(|sounds| supports_sounds(Path::new(sounds.get_program()), stop))
+    };
+    if stop.requested() {
+        return;
+    }
+    // A version whose own preparer is missing or doesn't know `sounds` uses the bundled
+    // patched preparer before the launcher's linked copy.
+    let binary = if !own && external.is_none() {
+        bundled_preparer().filter(|binary| supports_sounds(binary, stop))
+    } else {
+        None
+    };
     if stop.requested() {
         return;
     }
@@ -3350,7 +3410,10 @@ fn sounds(
     log("Copying the sounds from your Minecraft install".into());
     let command = match external {
         Some(cmd) => Ok(cmd),
-        None => prepare_job::linked(&dir, minecraft),
+        None => match binary {
+            Some(binary) => Ok(sounds_command(&binary, &dir, minecraft)),
+            None => prepare_job::linked(&dir, minecraft),
+        },
     };
     let result = command.and_then(|cmd| run_sounds(cmd, log, stop));
     if let Err(e) = result {
@@ -4023,22 +4086,25 @@ fn strip_launcher_render_env(cmd: &mut Command) {
     }
 }
 
-pub fn client_command(tag: &str) -> Command {
+pub fn client_command(tag: &str) -> Result<Command, String> {
     client_command_in(tag, game_home())
 }
 
 /// A supervised launch leases a separate runtime slot and never uses the
 /// player's game folder for that slot.
-pub fn client_command_in(tag: &str, home: PathBuf) -> Command {
+pub fn client_command_in(tag: &str, home: PathBuf) -> Result<Command, String> {
     let _ = fs::create_dir_all(&home);
     #[cfg(target_os = "android")]
-    let mut cmd = crate::android::client(tag);
+    let (mut cmd, source) = (crate::android::client(tag), version_dir(tag));
     #[cfg(not(target_os = "android"))]
-    let mut cmd = Command::new(client_program(tag));
+    let (mut cmd, source) = {
+        let launch = resolve_client(exe_path(), tag, true)?;
+        (Command::new(launch.program), launch.source)
+    };
     if crate::developer_install::uses_developer(tag) {
         cmd.env("HORIZON_TELEMETRY_URL", "off");
     }
-    crate::run_leases::mark(&mut cmd, &version_dir(tag));
+    crate::run_leases::mark(&mut cmd, &source);
     strip_launcher_render_env(&mut cmd);
     crate::telemetry::ping_only_if_allowed(&mut cmd, !Settings::load().ping_off);
     cmd.current_dir(&home)
@@ -4056,28 +4122,200 @@ pub fn client_command_in(tag: &str, home: PathBuf) -> Command {
             "{ application.name = \"Horizon\" media.role = \"Game\" }",
         );
     }
-    cmd
+    Ok(cmd)
+}
+
+/// The folder beside `launcher` that holds this fork's bundled game build.
+pub fn bundled_dir_for(launcher: &Path) -> PathBuf {
+    launcher
+        .parent()
+        .unwrap_or_else(|| Path::new("."))
+        .join(BUNDLE_DIR)
+}
+
+/// The folder beside this launcher that holds its bundled game build.
+pub fn bundled_dir() -> PathBuf {
+    bundled_dir_for(exe_path())
+}
+
+/// Whether `dir` is a complete bundled game folder (the engine requires its zero-length
+/// completion marker).
+pub(crate) fn is_complete_bundle(dir: &Path) -> bool {
+    dir.join(COMPLETE).is_file()
+}
+
+/// The game binary inside the complete bundled folder `dir`. On macOS the app bundle's copy is
+/// preferred for the game itself, so the Dock and Cmd+Tab show Horizon's name and icon.
+fn bundled_game_in(dir: &Path, macos_app: bool) -> Option<PathBuf> {
+    if !is_complete_bundle(dir) {
+        return None;
+    }
+    let _ = macos_app;
+    #[cfg(target_os = "macos")]
+    if macos_app {
+        let app = dir
+            .join(crate::game_app::APP)
+            .join("Contents/MacOS")
+            .join(CLIENT);
+        if app.is_file() {
+            return Some(app);
+        }
+    }
+    let client = dir.join(CLIENT);
+    if client.is_file() {
+        return Some(client);
+    }
+    #[cfg(target_os = "macos")]
+    if !macos_app {
+        let app = dir
+            .join(crate::game_app::APP)
+            .join("Contents/MacOS")
+            .join(CLIENT);
+        if app.is_file() {
+            return Some(app);
+        }
+    }
+    None
+}
+
+/// A companion program or data file in the complete bundled folder `dir`, at its top level or
+/// (on macOS) inside the game's app bundle.
+pub(crate) fn bundled_component_in(dir: &Path, name: &str) -> Option<PathBuf> {
+    if !is_complete_bundle(dir) {
+        return None;
+    }
+    let top = dir.join(name);
+    if top.is_file() {
+        return Some(top);
+    }
+    #[cfg(target_os = "macos")]
+    {
+        let nested = dir
+            .join(crate::game_app::APP)
+            .join("Contents/MacOS")
+            .join(name);
+        if nested.is_file() {
+            return Some(nested);
+        }
+    }
+    None
+}
+
+/// A companion program or data file in this launcher's bundled folder.
+pub(crate) fn bundled_component(name: &str) -> Option<PathBuf> {
+    bundled_component_in(&bundled_dir(), name)
+}
+
+/// Whether `launcher` runs from a Cargo target tree (a development or test build): such builds
+/// may fall back to a version's own game when no bundle was staged beside the launcher.
+/// Packaged builds never fall back to an upstream, unpatched game binary.
+fn in_cargo_target_tree(launcher: &Path) -> bool {
+    launcher
+        .ancestors()
+        .skip(1)
+        .any(|dir| dir.join(".rustc_info.json").is_file())
+}
+
+/// Why a packaged launcher cannot run a game component.
+fn missing_bundled_component(launcher: &Path, name: &str) -> String {
+    let dir = bundled_dir_for(launcher);
+    trf(
+        "This Horizon launcher is missing its bundled game component {name} in {path}. Reinstall the launcher.",
+        &[
+            ("name", name),
+            ("path", &dir.display().to_string()),
+        ],
+    )
+}
+
+#[derive(Debug)]
+struct ClientLaunch {
+    program: PathBuf,
+    /// The folder holding the game's own files, leased and staged with the game.
+    source: PathBuf,
+}
+
+/// Resolves the game binary for `tag`. `HORIZON_GAME_BIN` is an explicit override; else the
+/// bundled patched client beside the launcher; else, only from a Cargo build tree, the selected
+/// version's own build (with its macOS app bundle). Packaging ships the bundled client, so a
+/// packaged launcher never silently runs an upstream install's unpatched binary.
+fn resolve_client_at(
+    launcher: &Path,
+    override_bin: Option<&std::ffi::OsStr>,
+    version: &Path,
+    macos_app: bool,
+) -> Result<ClientLaunch, String> {
+    if let Some(game) = override_bin.filter(|g| !g.is_empty()) {
+        return Ok(ClientLaunch {
+            program: PathBuf::from(game),
+            source: version.to_path_buf(),
+        });
+    }
+    let bundle = bundled_dir_for(launcher);
+    if let Some(program) = bundled_game_in(&bundle, macos_app) {
+        return Ok(ClientLaunch {
+            program,
+            source: bundle,
+        });
+    }
+    if !in_cargo_target_tree(launcher) {
+        return Err(missing_bundled_component(launcher, CLIENT));
+    }
+    #[cfg(target_os = "macos")]
+    if macos_app {
+        match crate::game_app::ensure(version) {
+            Ok(program) => {
+                return Ok(ClientLaunch {
+                    program,
+                    source: version.to_path_buf(),
+                });
+            }
+            Err(e) => eprintln!("Starting the game outside {}: {e}", crate::game_app::APP),
+        }
+    }
+    Ok(ClientLaunch {
+        program: version.join(CLIENT),
+        source: version.to_path_buf(),
+    })
+}
+
+fn resolve_client(launcher: &Path, tag: &str, macos_app: bool) -> Result<ClientLaunch, String> {
+    let override_bin = std::env::var_os("HORIZON_GAME_BIN").filter(|g| !g.is_empty());
+    resolve_client_at(
+        launcher,
+        override_bin.as_deref(),
+        &version_dir(tag),
+        macos_app,
+    )
 }
 
 /// The game's program: `HORIZON_GAME_BIN` when set (a development build, while the selected
-/// version still supplies its prepared resources); else on macOS the one inside the version's
-/// Horizon.app, so the Dock and Cmd+Tab show Horizon's name and icon (game_app.rs); the bare
-/// binary elsewhere, or if that fails.
-pub(crate) fn client_program(tag: &str) -> PathBuf {
-    if let Some(game) = std::env::var_os("HORIZON_GAME_BIN").filter(|g| !g.is_empty()) {
-        return PathBuf::from(game);
+/// version still supplies its prepared resources); else the bundled patched client beside the
+/// launcher; else the selected version's own build, in development and test builds only (on
+/// macOS inside the version's Horizon.app, so the Dock and Cmd+Tab show Horizon's name and icon).
+pub(crate) fn client_program(tag: &str) -> Result<PathBuf, String> {
+    resolve_client(exe_path(), tag, true).map(|launch| launch.program)
+}
+
+/// The `horizon-ctl` for `tag`: the bundled one for this release, else (development and test
+/// builds only) the selected version's own. A packaged launcher without its bundle fails.
+pub fn control_program(tag: &str) -> Result<PathBuf, String> {
+    if let Some(ctl) = bundled_component(CTL) {
+        return Ok(ctl);
     }
-    let dir = version_dir(tag);
-    #[cfg(target_os = "macos")]
-    match crate::game_app::ensure(&dir) {
-        Ok(program) => return program,
-        Err(e) => eprintln!("Starting the game outside {}: {e}", crate::game_app::APP),
+    if !in_cargo_target_tree(exe_path()) {
+        return Err(missing_bundled_component(exe_path(), CTL));
     }
-    dir.join(CLIENT)
+    let ctl = version_dir(tag).join(CTL);
+    if ctl.is_file() {
+        return Ok(ctl);
+    }
+    Err(format!("{tag} has no {CTL}"))
 }
 
 pub fn server_command(tag: &str, folder: &Path) -> Result<Command, String> {
-    let program = version_dir(tag).join(CLIENT);
+    let launch = resolve_client(exe_path(), tag, false)?;
+    let program = launch.program;
     let resources = resources(tag);
     // The program, its resources and the working folder must not be an instance's game
     // folder (or inside one, through a link): a server there mixes its files with the
@@ -4087,7 +4325,7 @@ pub fn server_command(tag: &str, folder: &Path) -> Result<Command, String> {
     if crate::developer_install::uses_developer(tag) {
         cmd.env("HORIZON_TELEMETRY_URL", "off");
     }
-    crate::run_leases::mark(&mut cmd, &version_dir(tag));
+    crate::run_leases::mark(&mut cmd, &launch.source);
     // A relative home would resolve again against the child's own working directory
     // (`<folder>/<folder>`), so refuse rather than fall back to the folder as given.
     let home = std::path::absolute(folder)
@@ -4718,13 +4956,28 @@ pub fn horizon_update(releases: &[Release], installed: &[String]) -> Option<Rele
     newer.then(|| newest.clone())
 }
 
+/// This fork ships a patched game client beside the launcher. Upstream launcher releases do not
+/// contain that matching client, so replacing this launcher with one would silently restore an
+/// unpatched game. The fork therefore never offers or installs launcher self-updates.
+pub const SELF_UPDATE_SUPPORTED: bool = false;
+
 /// The newest launcher release with an archive for this platform, if newer than this launcher
 /// ([`own_tag`]: a launcher from before 0.2 takes any `launcher@` release).
 pub fn launcher_update(releases: &[Release]) -> Option<Release> {
     launcher_update_from(releases, &own_tag())
 }
 
+/// This fork never offers a launcher update; [`launcher_update_candidate`] keeps the upstream
+/// selection rule testable.
 fn launcher_update_from(releases: &[Release], own: &str) -> Option<Release> {
+    if !SELF_UPDATE_SUPPORTED {
+        return None;
+    }
+    launcher_update_candidate(releases, own)
+}
+
+/// The upstream rule for the newest offered launcher release.
+fn launcher_update_candidate(releases: &[Release], own: &str) -> Option<Release> {
     releases
         .iter()
         .find(|r| r.asset.is_some())
@@ -5001,9 +5254,11 @@ fn launcher_asset_running_from(appimage: bool) -> Option<&'static str> {
     }
 }
 
-/// Development builds and `HORIZON_LAUNCHER_NO_SELF_UPDATE` never replace themselves.
+/// Development builds, `HORIZON_LAUNCHER_NO_SELF_UPDATE` and this fork never replace themselves.
 pub fn self_update_allowed() -> bool {
-    !cfg!(debug_assertions) && std::env::var_os("HORIZON_LAUNCHER_NO_SELF_UPDATE").is_none()
+    SELF_UPDATE_SUPPORTED
+        && !cfg!(debug_assertions)
+        && std::env::var_os("HORIZON_LAUNCHER_NO_SELF_UPDATE").is_none()
 }
 
 /// The version in `horizon-launcher --version`'s output (`horizon-launcher 0.1.5`).
@@ -5590,6 +5845,9 @@ pub(crate) fn already_in_place(installed: Option<&str>, tag: &str) -> bool {
 /// working; `restart` starts the new one. When the file there already is that release or
 /// a newer one (updated from the command line or another window), there is nothing to do.
 pub fn self_update(release: &Release, progress: impl Fn(f32)) -> Result<(), String> {
+    if !self_update_allowed() {
+        return Err(trf("This Horizon build does not replace itself.", &[]));
+    }
     if let Some(pending) = stage_update(release, &progress)? {
         let target = update_target();
         let _lock = lock_update(&update_lock_file(&target))?;
@@ -5612,6 +5870,9 @@ pub fn stage_update(
     release: &Release,
     progress: impl Fn(f32),
 ) -> Result<Option<PendingUpdate>, String> {
+    if !self_update_allowed() {
+        return Ok(None);
+    }
     let target = launcher_version(&release.tag).unwrap_or("0");
     if installed_launcher_version(&update_target())
         .is_some_and(|v| v != VERSION && compare_launcher_versions(&v, target).is_ge())
@@ -7467,8 +7728,8 @@ pub fn {f}("
             {"tag_name": "launcher@0.29.0", "assets": [asset(x64), asset(arm)]},
         ]);
         let releases = parse_releases(&listed(&list), Some(arm), is_launcher_tag);
-        assert!(launcher_update_from(&releases, "launcher@0.29.0").is_none());
-        let update = launcher_update_from(&releases, "launcher@0.28.0").unwrap();
+        assert!(launcher_update_candidate(&releases, "launcher@0.29.0").is_none());
+        let update = launcher_update_candidate(&releases, "launcher@0.28.0").unwrap();
         assert_eq!(update.tag, "launcher@0.29.0");
         assert!(update.asset.unwrap().0.ends_with(arm));
     }
@@ -7498,7 +7759,7 @@ pub fn {f}("
 
     #[test]
     fn game_launch_omits_the_launcher_path() {
-        let cmd = client_command("v2026.10.13");
+        let cmd = client_command("v2026.10.13").unwrap();
         assert!(cmd
             .get_envs()
             .any(|(key, value)| key == "HORIZON_LAUNCHER_EXE" && value.is_none()));
@@ -7509,7 +7770,7 @@ pub fn {f}("
         if std::env::var_os("PIPEWIRE_PROPS").is_some() {
             return;
         }
-        let cmd = client_command("v2026.10.13");
+        let cmd = client_command("v2026.10.13").unwrap();
         let props = cmd
             .get_envs()
             .find(|(k, _)| *k == "PIPEWIRE_PROPS")
@@ -8449,7 +8710,7 @@ pub fn {f}("
                 "launcher-v0.16.0"
             ]
         );
-        let offered = |own: &str| launcher_update_from(&list, own).map(|r| r.tag);
+        let offered = |own: &str| launcher_update_candidate(&list, own).map(|r| r.tag);
         assert_eq!(offered("launcher-v0.16.0"), Some("launcher@0.2.1".into()));
         assert_eq!(offered("launcher-v0.17.0"), Some("launcher@0.2.1".into()));
         assert_eq!(offered("launcher@0.2.0"), Some("launcher@0.2.1".into()));
@@ -8462,7 +8723,7 @@ pub fn {f}("
             .cloned()
             .collect();
         assert_eq!(
-            launcher_update_from(&old_scheme, "launcher-v0.16.0").map(|r| r.tag),
+            launcher_update_candidate(&old_scheme, "launcher-v0.16.0").map(|r| r.tag),
             Some("launcher-v0.17.0".into())
         );
     }
@@ -8778,6 +9039,27 @@ pub fn {f}("
     }
 
     #[test]
+    fn this_fork_never_offers_or_installs_launcher_updates() {
+        assert!(!SELF_UPDATE_SUPPORTED);
+        let release = Release {
+            tag: "launcher@99.0.0".into(),
+            name: String::new(),
+            body: String::new(),
+            date: String::new(),
+            time: String::new(),
+            asset: Some(("u".into(), 1)),
+            withdrawn: false,
+            prerelease: false,
+            nightly: None,
+            minecraft: None,
+        };
+        assert!(launcher_update_from(std::slice::from_ref(&release), "launcher@0.2.0").is_none());
+        assert!(launcher_update(&[release.clone()]).is_none());
+        assert!(launcher_update_candidate(&[release], "launcher@0.2.0").is_some());
+        assert!(!self_update_allowed());
+    }
+
+    #[test]
     fn updates() {
         let r = |tag: &str| Release {
             tag: tag.into(),
@@ -8798,8 +9080,8 @@ pub fn {f}("
         );
         assert!(horizon_update(&releases, &["v2026.10.13".into()]).is_none());
         assert!(launcher_update(&[r("launcher-v0.0.1")]).is_none());
-        assert!(launcher_update(&[r("launcher@99.0.0")]).is_some());
-        assert!(launcher_update_from(&[r("launcher-v99.0.0")], "launcher-v0.16.0").is_some());
+        assert!(launcher_update_candidate(&[r("launcher@99.0.0")], &own_tag()).is_some());
+        assert!(launcher_update_candidate(&[r("launcher-v99.0.0")], "launcher-v0.16.0").is_some());
         let installed = ["v2026.10.12".to_string(), "v2026.10.1".to_string()];
         assert!(select_after_update(Some("v2026.10.12"), &installed));
         assert!(!select_after_update(Some("v2026.10.1"), &installed));
@@ -9241,9 +9523,10 @@ pub fn {f}("
             minecraft: None,
         };
         assert!(
-            launcher_update_from(std::slice::from_ref(&release), "launcher@0.2.80-rc.1").is_some()
+            launcher_update_candidate(std::slice::from_ref(&release), "launcher@0.2.80-rc.1")
+                .is_some()
         );
-        assert!(launcher_update_from(&[release], "launcher@0.2.80").is_none());
+        assert!(launcher_update_candidate(&[release], "launcher@0.2.80").is_none());
     }
 
     /// The restart when the new launcher is already in place carries the minimum's mark too.
@@ -11554,6 +11837,85 @@ pub fn {f}("
         agree_eula_in(&server, &game, &data).unwrap();
         assert!(eula_agreed(&server));
         let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn bundled_client_is_used_and_missing_bundles_are_refused_outside_cargo() {
+        let root = scratch("bundled-client");
+        let packaged = root.join("installed/horizon-launcher");
+        let version = root.join("versions/nightly");
+        fs::create_dir_all(&version).unwrap();
+        fs::write(version.join(CLIENT), b"version-client").unwrap();
+        let bundle = bundled_dir_for(&packaged);
+        fs::create_dir_all(&bundle).unwrap();
+        fs::write(bundle.join(CLIENT), b"bundled-client").unwrap();
+
+        // Without its completion marker the folder is not a complete bundle.
+        let err = resolve_client_at(&packaged, None, &version, false).unwrap_err();
+        assert!(
+            err.contains(CLIENT) && err.contains(&bundle.display().to_string()),
+            "{err}"
+        );
+
+        fs::write(bundle.join(COMPLETE), b"").unwrap();
+        let launch = resolve_client_at(&packaged, None, &version, false).unwrap();
+        assert_eq!(launch.program, bundle.join(CLIENT));
+        assert_eq!(launch.source, bundle);
+
+        // An explicit override wins and keeps the version's prepared resources.
+        let custom = root.join("custom-client");
+        let launch =
+            resolve_client_at(&packaged, Some(custom.as_os_str()), &version, false).unwrap();
+        assert_eq!(launch.program, custom);
+        assert_eq!(launch.source, version);
+
+        // Development and test builds inside a Cargo target tree may fall back to the version.
+        let target = root.join("target");
+        let development = target.join("debug/deps");
+        fs::create_dir_all(&development).unwrap();
+        fs::write(target.join(".rustc_info.json"), b"{}").unwrap();
+        let launcher = development.join("horizon-launcher");
+        let launch = resolve_client_at(&launcher, None, &version, false).unwrap();
+        assert_eq!(launch.program, version.join(CLIENT));
+        assert_eq!(launch.source, version);
+
+        // A complete bundle beside a development launcher still comes first.
+        let dev_bundle = bundled_dir_for(&launcher);
+        fs::create_dir_all(&dev_bundle).unwrap();
+        fs::write(dev_bundle.join(CLIENT), b"dev-bundle").unwrap();
+        fs::write(dev_bundle.join(COMPLETE), b"").unwrap();
+        let launch = resolve_client_at(&launcher, None, &version, false).unwrap();
+        assert_eq!(launch.program, dev_bundle.join(CLIENT));
+        assert_eq!(launch.source, dev_bundle);
+
+        fs::remove_dir_all(&root).unwrap();
+    }
+
+    #[test]
+    fn bundled_components_require_the_completion_marker() {
+        let root = scratch("bundle-components");
+        let bundle = root.join("horizon-client");
+        fs::create_dir_all(&bundle).unwrap();
+        let names = [CLIENT, CTL, PREPARER_PROGRAM, SERVER_PROGRAM, WASM_STD];
+        for name in names {
+            fs::write(bundle.join(name), name).unwrap();
+            assert!(
+                bundled_component_in(&bundle, name).is_none(),
+                "{name} without marker"
+            );
+        }
+        fs::write(bundle.join(COMPLETE), b"").unwrap();
+        for name in names {
+            assert_eq!(bundled_component_in(&bundle, name), Some(bundle.join(name)));
+        }
+        let launcher = root.join("packaged/horizon-launcher");
+        let err = missing_bundled_component(&launcher, PREPARER_PROGRAM);
+        assert!(err.contains(PREPARER_PROGRAM), "{err}");
+        assert!(
+            err.contains(&bundled_dir_for(&launcher).display().to_string()),
+            "{err}"
+        );
+        fs::remove_dir_all(&root).unwrap();
     }
 
     #[test]

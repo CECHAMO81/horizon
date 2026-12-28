@@ -59,6 +59,9 @@ pub fn old_launcher_note(current: &str, latest: Option<&str>) -> Option<String> 
 
 /// The newest launcher's version when it is newer than this one; None when none is, or offline.
 pub fn newer_launcher() -> Option<String> {
+    if !backend::self_update_allowed() {
+        return None;
+    }
     let release = backend::check_updates().ok()?.launcher?;
     backend::launcher_version(&release.tag).map(str::to_owned)
 }

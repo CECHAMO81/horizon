@@ -56,7 +56,7 @@ fn instance_status_and_runtime_keep_developer_provenance() {
             );
         }
         for command in [
-            backend::client_command(tag),
+            backend::client_command(tag).unwrap(),
             backend::server_command(tag, home.path()).unwrap(),
         ] {
             assert!(command

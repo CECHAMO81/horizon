@@ -39,7 +39,7 @@ pub(crate) fn command(
         joining,
         quick_play,
     } = plan;
-    let mut cmd = backend::client_command(&tag);
+    let mut cmd = backend::client_command(&tag)?;
     let pass = match session {
         Ok(pass) => pass,
         Err(refused) => {

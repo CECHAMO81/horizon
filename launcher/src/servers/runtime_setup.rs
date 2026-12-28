@@ -142,9 +142,23 @@ fn resolve_resource_source(versions: &Path, tag: &str) -> Result<PathBuf, String
     Ok(canonical_base)
 }
 
+/// Whether the complete bundle `bundle` ships a server program.
+fn bundle_has_server(bundle: &Path) -> bool {
+    backend::bundled_component_in(bundle, backend::SERVER_PROGRAM).is_some()
+}
+
 /// Validates that `tag` in `versions` can host and returns its verified resource-source folder
-/// and validated Minecraft version.
+/// and validated Minecraft version. The server program may come from the version or, in this
+/// fork's packaged launcher, from its bundled patched client.
 fn validate_host_source(versions: &Path, tag: &str) -> Result<(PathBuf, String), Problem> {
+    validate_host_source_in(versions, tag, &backend::bundled_dir())
+}
+
+fn validate_host_source_in(
+    versions: &Path,
+    tag: &str,
+    bundle: &Path,
+) -> Result<(PathBuf, String), Problem> {
     if !is_safe_segment(tag) {
         return Err(Problem::plain(trf(
             "Invalid Horizon version {tag}.",
@@ -152,7 +166,7 @@ fn validate_host_source(versions: &Path, tag: &str) -> Result<(PathBuf, String),
         )));
     }
     let version = versions.join(tag);
-    if !version.join(PROGRAM).is_file() {
+    if !version.join(PROGRAM).is_file() && !bundle_has_server(bundle) {
         return Err(Problem::plain(trf(
             "Horizon {tag} has no server program. Install a newer version on the Versions page.",
             &[("tag", tag)],
@@ -205,18 +219,20 @@ pub fn can_host(tag: &str) -> Result<(), String> {
 /// prepared game files for them. Safe to run again: it only refreshes the game files.
 pub fn set_up(tag: &str) -> Result<(), Problem> {
     let versions = backend::versions_dir();
-    let (source, game_version) = validate_host_source(&versions, tag)?;
+    let bundle = backend::bundled_dir();
+    let (source, game_version) = validate_host_source_in(&versions, tag, &bundle)?;
     // The data generator's reports the game reads at run time, as Play checks them.
     backend::ready(tag).map_err(|error| match error {
         backend::NotReady::Unprepared(_) => Problem::prepare(tag, error.into()),
         backend::NotReady::Reinstall(message) => Problem::plain(message),
     })?;
-    set_up_with_resources_in(
+    set_up_with_resources_and_bundle(
         &runtime_root(),
         &versions.join(tag),
         &source,
         tag,
         &game_version,
+        &bundle,
     )
     .map_err(Problem::plain)
 }
@@ -224,14 +240,98 @@ pub fn set_up(tag: &str) -> Result<(), Problem> {
 /// [`set_up`] with its runtime and versions folders given (for tests).
 #[cfg(test)]
 pub(crate) fn set_up_from_versions(root: &Path, versions: &Path, tag: &str) -> Result<(), String> {
+    set_up_from_versions_with_bundle(root, versions, &backend::bundled_dir(), tag)
+}
+
+/// [`set_up`] with the bundle folder given too (for tests).
+#[cfg(test)]
+pub(crate) fn set_up_from_versions_with_bundle(
+    root: &Path,
+    versions: &Path,
+    bundle: &Path,
+    tag: &str,
+) -> Result<(), String> {
     let (source, game_version) =
-        validate_host_source(versions, tag).map_err(|error| error.message)?;
-    set_up_with_resources_in(root, &versions.join(tag), &source, tag, &game_version)
+        validate_host_source_in(versions, tag, bundle).map_err(|error| error.message)?;
+    set_up_with_resources_and_bundle(
+        root,
+        &versions.join(tag),
+        &source,
+        tag,
+        &game_version,
+        bundle,
+    )
+}
+
+/// Files in a bundled game folder that belong only to the desktop launcher: local links, markers,
+/// the macOS app wrapper and the control CLI.
+fn desktop_only(name: &str) -> bool {
+    matches!(
+        name,
+        ".local" | ".installed" | ".last-used" | "Horizon.app" | "horizon-ctl" | "horizon-ctl.exe"
+    )
+}
+
+/// Copies this fork's immutable bundled game folder `from` into a server release folder `to`.
+/// Files that belong only to the desktop launcher stay out; the release's own completion marker
+/// is written here so a copied release is an installation the engine may run from.
+fn copy_bundle_release(from: &Path, to: &Path) -> Result<(), String> {
+    fs::create_dir_all(to).map_err(|e| format!("{}: {e}", to.display()))?;
+    let copy_file = |source: &Path, target: &Path| -> Result<(), String> {
+        fs::copy(source, target)
+            .map(drop)
+            .map_err(|e| format!("{}: {e}", source.display()))
+    };
+    for entry in fs::read_dir(from).map_err(|e| format!("{}: {e}", from.display()))? {
+        let entry = entry.map_err(|e| format!("{}: {e}", from.display()))?;
+        let name = entry.file_name();
+        if name.to_str().is_some_and(desktop_only) {
+            continue;
+        }
+        let source = entry.path();
+        let kind = entry
+            .file_type()
+            .map_err(|e| format!("{}: {e}", source.display()))?;
+        let target = to.join(&name);
+        if kind.is_dir() {
+            copy_dir(&source, &target).map_err(|e| format!("{}: {e}", source.display()))?;
+        } else if kind.is_file() {
+            copy_file(&source, &target)?;
+        }
+    }
+    // On macOS the game may live only inside the launcher's app wrapper; horizon-server needs
+    // the same binary beside it under its plain name, not the wrapper.
+    #[cfg(target_os = "macos")]
+    {
+        let macos = from.join(crate::game_app::APP).join("Contents/MacOS");
+        if let Ok(entries) = fs::read_dir(&macos) {
+            for entry in entries.flatten() {
+                let name = entry.file_name();
+                if name.to_str().is_some_and(desktop_only) {
+                    continue;
+                }
+                let source = entry.path();
+                let target = to.join(&name);
+                let is_file = entry.file_type().is_ok_and(|kind| kind.is_file());
+                if is_file && !target.exists() {
+                    copy_file(&source, &target)?;
+                }
+            }
+        }
+    }
+    complete(to)
 }
 
 /// [`set_up`] with its folders given (for tests).
 pub fn set_up_in(root: &Path, version: &Path, tag: &str, game_version: &str) -> Result<(), String> {
-    set_up_with_resources_in(root, version, version, tag, game_version)
+    set_up_with_resources_and_bundle(
+        root,
+        version,
+        version,
+        tag,
+        game_version,
+        &backend::bundled_dir(),
+    )
 }
 
 /// How long [`rename_folder`] waits before each new try, in milliseconds: about 16 s in all.
@@ -268,12 +368,13 @@ pub(super) fn retry_busy(
     }
 }
 
-fn set_up_with_resources_in(
+fn set_up_with_resources_and_bundle(
     root: &Path,
     version: &Path,
     resource_version: &Path,
     tag: &str,
     game_version: &str,
+    bundle: &Path,
 ) -> Result<(), String> {
     let releases = root.join("releases");
     fs::create_dir_all(&releases).map_err(|e| format!("{}: {e}", releases.display()))?;
@@ -283,10 +384,14 @@ fn set_up_with_resources_in(
         if !release.join(PROGRAM).is_file() {
             let scratch = releases.join(format!(".{tag}.copying"));
             let _ = fs::remove_dir_all(&scratch);
-            copy_release(version, &scratch).map_err(|e| format!("copying {tag}: {e}"))?;
-            if !scratch.join("research-lock.json").is_file()
-                && resource_version.join("research-lock.json").is_file()
-            {
+            if bundle_has_server(bundle) {
+                copy_bundle_release(bundle, &scratch).map_err(|e| format!("copying {tag}: {e}"))?;
+            } else {
+                copy_release(version, &scratch).map_err(|e| format!("copying {tag}: {e}"))?;
+            }
+            // The installed version's lock describes the resources prepared for it; the bundle
+            // only supplies the server program.
+            if resource_version.join("research-lock.json").is_file() {
                 fs::copy(
                     resource_version.join("research-lock.json"),
                     scratch.join("research-lock.json"),

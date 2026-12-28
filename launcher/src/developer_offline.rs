@@ -44,7 +44,7 @@ pub fn require_capability(tag: &str) -> Result<(), String> {
     if cfg!(target_os = "android") {
         return Ok(());
     }
-    let program = crate::backend::client_program(tag);
+    let program = crate::backend::client_program(tag)?;
     let output = crate::process::command(&program)
         .arg("--launch-api")
         .output()

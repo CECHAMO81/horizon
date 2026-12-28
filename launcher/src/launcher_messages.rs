@@ -186,14 +186,20 @@ impl Launcher {
             Msg::Updates(Ok(updates)) => {
                 self.checking_updates = false;
                 self.update_error = None;
-                self.updates = *updates;
+                let mut updates = *updates;
+                if !backend::self_update_allowed() {
+                    updates.launcher = None;
+                }
+                self.updates = updates;
                 // Files or compatibility information can change without another Nightly.
                 self.recheck_held();
                 if self.settings.auto_install() {
                     self.install_update();
                 }
-                if let Some(release) = self.updates.launcher.clone() {
-                    self.update_launcher(release);
+                if backend::self_update_allowed() {
+                    if let Some(release) = self.updates.launcher.clone() {
+                        self.update_launcher(release);
+                    }
                 }
             }
             Msg::Updates(Err(e)) => {
@@ -755,6 +761,15 @@ impl Launcher {
         result: Result<Option<backend::PendingUpdate>, String>,
         cx: &mut Context<Self>,
     ) {
+        if !backend::self_update_allowed() {
+            // This fork never replaces itself; drop any staged update it was handed.
+            if let Ok(Some(staged)) = result {
+                drop(staged);
+            }
+            horizon_launcher::update_handoff::forget();
+            self.self_update = SelfUpdate::Idle;
+            return;
+        }
         horizon_launcher::launcher_log::outcome("Stage launcher update", result.is_ok());
         let version = match &self.self_update {
             SelfUpdate::Downloading(v, _) => v.clone(),

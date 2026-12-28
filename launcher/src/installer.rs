@@ -237,8 +237,61 @@ fn place(src: &Path, dest: &Path) -> io::Result<()> {
     Ok(())
 }
 
-fn size_kb(exe: &Path) -> u32 {
-    fs::metadata(exe).map_or(0, |m| (m.len() / 1024) as u32)
+/// The installed size of `path` (a file or folder), for Apps & features.
+fn size_kb(path: &Path) -> u32 {
+    fn bytes(path: &Path) -> u64 {
+        let Ok(meta) = fs::metadata(path) else {
+            return 0;
+        };
+        if meta.is_file() {
+            return meta.len();
+        }
+        let Ok(entries) = fs::read_dir(path) else {
+            return 0;
+        };
+        entries
+            .flatten()
+            .filter(|entry| {
+                entry
+                    .file_type()
+                    .is_ok_and(|kind| kind.is_file() || kind.is_dir())
+            })
+            .map(|entry| bytes(&entry.path()))
+            .sum()
+    }
+    (bytes(path) / 1024).min(u64::from(u32::MAX)) as u32
+}
+
+/// Names this fork's bundled game folder may contain; only these are removed on uninstall.
+const BUNDLE_FILES: &[&str] = &[
+    backend::CLIENT,
+    backend::CTL,
+    backend::PREPARER_PROGRAM,
+    backend::SERVER_PROGRAM,
+    backend::WASM_STD,
+    backend::COMPLETE,
+    ".last-used",
+    // DirectX Shader Compiler, placed in the x64 Windows bundle by tools/ci/fetch_dxc.py.
+    "dxcompiler.dll",
+    "DXC-LICENSE-MS.txt",
+    "DXC-LICENSE-LLVM.txt",
+    "DXC-NOTICE.txt",
+];
+
+/// Copies the bundled game folder `from` over `to`, keeping files the player put there.
+fn copy_bundle(from: &Path, to: &Path) -> io::Result<()> {
+    fs::create_dir_all(to)?;
+    for entry in fs::read_dir(from)? {
+        let entry = entry?;
+        let target = to.join(entry.file_name());
+        let kind = entry.file_type()?;
+        if kind.is_dir() {
+            copy_bundle(&entry.path(), &target)?;
+        } else if kind.is_file() {
+            fs::copy(entry.path(), &target)?;
+        }
+    }
+    Ok(())
 }
 
 fn register(dir: &Path, exe: &Path, version: &str) -> io::Result<()> {
@@ -261,7 +314,7 @@ fn register(dir: &Path, exe: &Path, version: &str) -> io::Result<()> {
         "InstallDate",
         &chrono::Local::now().format("%Y%m%d").to_string(),
     )?;
-    key.set_value("EstimatedSize", &size_kb(exe))?;
+    key.set_value("EstimatedSize", &size_kb(dir))?;
     key.set_value("NoModify", &1u32)?;
     key.set_value("NoRepair", &1u32)?;
     let (own, _) = hkcu.create_subkey(OWN_KEY)?;
@@ -359,12 +412,33 @@ pub fn install(options: &Options, progress: impl Fn(Step, f32)) -> Result<PathBu
     let dir = options.dir.clone();
     let exe = install_exe(&dir)?;
     clean_aside(&dir);
+    let source_dir = source.parent().unwrap_or_else(|| Path::new("."));
+    let source_bundle = backend::bundled_dir_for(&source);
+    let bundle = dir.join(backend::BUNDLE_DIR);
+    // The patched game this fork needs sits beside the setup program (the setup archive holds
+    // both). Validate it before creating or touching an installed copy.
+    let copy_bundle_now = !same_path(source_dir, &dir);
+    if copy_bundle_now && !backend::is_complete_bundle(&source_bundle) {
+        return Err(format!(
+            "The bundled game folder {} is missing beside the setup program. Extract the whole setup archive and run it again.",
+            source_bundle.display()
+        ));
+    }
     progress(Step::Files, 0.05);
     fs::create_dir_all(&dir).map_err(|e| format!("{}: {e}", dir.display()))?;
     // Running the installed copy as the setup (`HORIZON_LAUNCHER_SETUP=1`) rewrites the shortcuts
     // and the registry, but does not copy the file onto itself.
     if !same_path(&source, &exe) {
         place(&source, &exe).map_err(|e| format!("{}: {e}", exe.display()))?;
+    }
+    if copy_bundle_now {
+        copy_bundle(&source_bundle, &bundle).map_err(|e| format!("{}: {e}", bundle.display()))?;
+    }
+    if !backend::is_complete_bundle(&bundle) {
+        return Err(format!(
+            "The bundled game folder {} is missing. Install Horizon with its setup archive again.",
+            bundle.display()
+        ));
     }
     progress(Step::Shortcuts, 0.6);
     if let Some(link) = start_menu_link() {
@@ -595,6 +669,12 @@ pub fn uninstall(remove_data: bool, progress: impl Fn(Step, f32)) -> Result<Vec<
             left.push(format!("{}: {e}", own.display()));
         }
     }
+    // Our bundled game files, leaving anything else the player put in the folder.
+    let bundle = dir.join(backend::BUNDLE_DIR);
+    for name in BUNDLE_FILES {
+        remove_file(&bundle.join(name), &mut left);
+    }
+    let _ = fs::remove_dir(&bundle);
     remove_install_files(&dir, &mut left);
 
     if remove_data {
@@ -650,7 +730,10 @@ pub fn after_update(exe: &Path, version: &str) {
     let hkcu = RegKey::predef(HKEY_CURRENT_USER);
     if let Ok(key) = hkcu.open_subkey_with_flags(UNINSTALL_KEY, KEY_WRITE) {
         let _ = key.set_value("DisplayVersion", &version.to_string());
-        let _ = key.set_value("EstimatedSize", &size_kb(exe));
+        let _ = key.set_value(
+            "EstimatedSize",
+            &exe.parent().map_or_else(|| size_kb(exe), size_kb),
+        );
     }
     if let Ok(key) = hkcu.open_subkey_with_flags(OWN_KEY, KEY_WRITE) {
         let _ = key.set_value("Version", &version.to_string());
