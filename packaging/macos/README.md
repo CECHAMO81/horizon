@@ -36,8 +36,9 @@ This fork's `package.sh` requires its matching patched game folder and packages 
 
 A packaged fork launcher never falls back to an unpatched version's game binary when the bundle
 is missing; it reports the missing component and asks to reinstall. `HORIZON_GAME_BIN` still
-overrides the client for testing. This fork's dry-run build workflow currently targets Linux
-x86_64 and Windows x64; macOS packages are built locally with this script.
+overrides the client for testing. The fork's sync/build/release workflow targets Linux x86_64
+and Windows x64; macOS packages are built locally with this script. The fork's bundled-client
+updater is not available on macOS, and packaged fork launchers still never self-update.
 
 ## The command line tool
 

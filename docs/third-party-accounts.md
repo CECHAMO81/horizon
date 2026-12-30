@@ -101,15 +101,31 @@ ships the patched game build bundled with its launcher:
   (**Import a game build…**, `horizon-launcher import-build`) works too without the environment
   variable. Singleplayer and LAN play do not need the session server; online-mode servers need a
   game build with the Yggdrasil join.
-- This fork does not replace itself: self-update is disabled in the launcher, so an upstream
-  launcher or Nightly update cannot silently restore an unpatched game binary. Reinstall from a
-  newer fork package to update.
+- This fork does not replace itself: upstream launcher self-update is disabled in the launcher,
+  so an upstream launcher or Nightly update cannot silently restore an unpatched game binary.
+  Instead, a packaged fork launcher updates only its bundled `horizon-client/` from the fork's
+  latest GitHub Release (`CECHAMO81/horizon`), whose tag must start with `third-party-`.
+  `horizon-launcher update --check` (and its `--json` output) reports whether a newer fork
+  release exists; `horizon-launcher update` downloads the fixed platform package
+  (`horizon-linux-x86_64.tar.gz` on Linux x86_64, `horizon-windows-x64.zip` on Windows x64),
+  verifies its SHA-256 against the release's `SHA256SUMS`, refuses an incomplete bundle, and
+  swaps in only `horizon-client/` with rollback on failure. A failed check, download or
+  checksum leaves the existing bundle untouched. The installed release is recorded in
+  `third-party-release.json` in the launcher's data folder, outside the bundle. An AppImage
+  refuses in-place bundle replacement (its mounted `horizon-client/` is read-only): download a
+  newer AppImage from the fork's releases instead.
 
-The fork's packages are built by the manual, dry-run-only
-`.github/workflows/third-party.yml` workflow on GitHub-hosted Linux x86_64 and Windows x64
-runners. It publishes nothing; each run keeps the archives, their `SHA256SUMS` and
-`horizon-source.tar.gz`, the exact source of the built binaries, together as the
-`third-party-dist` artifact (LGPL-3.0 corresponding source). You can also build locally:
+The fork's releases are built and published by `.github/workflows/third-party.yml`, which runs
+weekly (Saturdays at 12:00 UTC) and on manual dispatch. It fetches upstream `main` and rebases
+`third-party` onto it: a conflicted rebase is aborted without pushing, fails the run and lists
+the conflicting files in the step summary. A scheduled run with no new upstream commits skips
+the build; otherwise it builds on GitHub-hosted Linux x86_64 and Windows x64 runners and
+publishes the GitHub Release `third-party-YYYY-MM-DD-<short_sha>` with
+`horizon-linux-x86_64.tar.gz`, `horizon-launcher-linux-x86_64.AppImage`,
+`horizon-windows-x64.zip`, `horizon-launcher-setup-windows-x64.zip`, `horizon-source.tar.gz`
+(the LGPL-3.0 corresponding source of the built binaries) and `SHA256SUMS`. The release notes
+name the fork commit and upstream base commit and include the SHA-256 hashes. You can also
+build locally:
 
     cargo build --release --locked -p horizon-official --bin horizon-official \
       -p horizon-ctl --bin horizon-ctl -p horizon-prepare --bin horizon-prepare \

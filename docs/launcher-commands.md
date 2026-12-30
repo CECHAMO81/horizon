@@ -300,7 +300,7 @@ MCP: `logs`.
 
 ## `horizon-launcher update`
 
-Look for a newer Horizon release and launcher, and install them.
+Look for a newer Horizon release, launcher and fork bundled client, and install them.
 
     horizon-launcher update
 

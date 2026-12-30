@@ -905,3 +905,72 @@ fn native_build_timings_and_verbose_parse_and_refuse_json_modes() {
         );
     }
 }
+
+#[test]
+fn update_json_keeps_upstream_fields_and_adds_fork_status() {
+        let upstream_release = |tag: &str| backend::Release {
+            tag: tag.into(),
+            name: tag.into(),
+            body: String::new(),
+            date: String::new(),
+            time: String::new(),
+            asset: Some((String::new(), 1)),
+            withdrawn: false,
+            prerelease: false,
+            nightly: None,
+            minecraft: None,
+        };
+        let updates = backend::Updates {
+            horizon: Some(upstream_release("v2026.12.01")),
+            launcher: Some(upstream_release("launcher@9.9.9")),
+            fork: Some(backend::ForkRelease {
+                tag: "third-party-2026-12-29-abcdef0".into(),
+                name: "Horizon third-party".into(),
+                commit: Some("abcdef0123456789abcdef0123456789abcdef01".into()),
+                upstream: Some("1234567890abcdef1234567890abcdef12345678".into()),
+                asset: "horizon-linux-x86_64.tar.gz".into(),
+                size: Some(42),
+                asset_url: "http://127.0.0.1/a".into(),
+                sums_url: "http://127.0.0.1/s".into(),
+            }),
+            fork_installed: Some(backend::ForkInstalled {
+                tag: "third-party-2026-12-22-1111111".into(),
+                commit: Some("1111111111111111111111111111111111111111".into()),
+                upstream: Some("2222222222222222222222222222222222222222".into()),
+            }),
+            fork_error: None,
+        };
+        let value = super::system::update_json(&updates);
+        assert_eq!(value["horizon"], "v2026.12.01");
+        assert_eq!(value["launcher"], "9.9.9");
+        assert_eq!(value["launcher_current"], backend::VERSION);
+        assert_eq!(value["fork"], "third-party-2026-12-29-abcdef0");
+        assert_eq!(value["fork_asset"], "horizon-linux-x86_64.tar.gz");
+        assert_eq!(
+            value["fork_commit"],
+            "abcdef0123456789abcdef0123456789abcdef01"
+        );
+        assert_eq!(
+            value["fork_upstream"],
+            "1234567890abcdef1234567890abcdef12345678"
+        );
+        assert_eq!(value["fork_current"], "third-party-2026-12-22-1111111");
+        assert_eq!(
+            value["fork_current_commit"],
+            "1111111111111111111111111111111111111111"
+        );
+        assert_eq!(value["fork_supported"], backend::fork_update_supported());
+        assert!(value["fork_error"].is_null());
+
+        let failed = backend::Updates {
+            fork_error: Some("GitHub's rate limit was reached.".into()),
+            ..backend::Updates::default()
+        };
+        let failed = super::system::update_json(&failed);
+        assert!(failed["horizon"].is_null());
+        assert!(failed["launcher"].is_null());
+        assert_eq!(failed["launcher_current"], backend::VERSION);
+        assert!(failed["fork"].is_null());
+        assert_eq!(failed["fork_error"], "GitHub's rate limit was reached.");
+    }
+

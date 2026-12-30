@@ -2,9 +2,12 @@
 
 ## Fork packages (`.github/workflows/third-party.yml`)
 
-The fork's manual, dry-run-only workflow builds the Windows x64 launcher and its matching patched
-`horizon-client` on `windows-latest` and publishes nothing. It stages the bundled game folder
-`horizon-client/` with:
+The fork's `.github/workflows/third-party.yml` workflow runs weekly and on manual dispatch: it
+rebases `third-party` onto upstream `main`, builds the Windows x64 launcher and its matching
+patched `horizon-client` on the synced commit, and publishes a `third-party-YYYY-MM-DD-<short_sha>`
+GitHub Release. A scheduled run with no new upstream commits skips the build, and a rebase
+conflict fails without pushing. The workflow stages the bundled game folder `horizon-client/`
+with:
 
 - `horizon-client.exe`, `horizon-ctl.exe`, `horizon-prepare.exe`, `horizon-server.exe`
 - `horizon-wasm-std.wasm` and the zero-length `.installed` completion marker
@@ -23,9 +26,18 @@ and packages two ZIPs:
 
 The launcher looks for the bundle beside itself (`exe_path().parent().join("horizon-client")`), so
 packaged fork builds always need it; the bundle is built by the same workflow and commit as the
-launcher. `HORIZON_GAME_BIN` still overrides the game binary for tests. The run also uploads
-`horizon-source.tar.gz` (the corresponding source of the built binaries), all archives and their
-`SHA256SUMS` as the `third-party-dist` artifact.
+launcher. `HORIZON_GAME_BIN` still overrides the game binary for tests. The release carries both
+Windows ZIPs, the Linux packages, `horizon-source.tar.gz` (the corresponding source of the built
+binaries) and their `SHA256SUMS`; the run also keeps them together as the `third-party-dist`
+artifact.
+
+The fork launcher does not replace itself. On Windows x64, `horizon-launcher update --check` and
+`horizon-launcher update` update only the adjacent `horizon-client/` folder from the latest
+`third-party-*` GitHub Release, checking the downloaded `horizon-windows-x64.zip` against the
+release's `SHA256SUMS` first and keeping the existing bundle on any failure. The installed
+release is recorded in `third-party-release.json` in the launcher's data folder, outside the
+bundle. Updating the launcher binary itself still means installing a newer `horizon-windows-x64.zip`
+or `horizon-launcher-setup-windows-x64.zip` from the fork's releases.
 
 # Windows code signing (SignPath Foundation)
 

@@ -83,14 +83,28 @@ pub(super) fn rust(action: RustCmd, as_json: bool) -> Result<(), String> {
     }
     Ok(())
 }
+/// The machine-readable result of `update --check --json`: the upstream fields and the fork
+/// bundled-client status.
+pub(super) fn update_json(updates: &backend::Updates) -> serde_json::Value {
+    serde_json::json!({
+        "horizon": updates.horizon.as_ref().map(|r| &r.tag),
+        "launcher": updates.launcher.as_ref().and_then(|r| backend::launcher_version(&r.tag)),
+        "launcher_current": backend::VERSION,
+        "fork": updates.fork.as_ref().map(|r| &r.tag),
+        "fork_asset": updates.fork.as_ref().map(|r| &r.asset),
+        "fork_commit": updates.fork.as_ref().and_then(|r| r.commit.as_deref()),
+        "fork_upstream": updates.fork.as_ref().and_then(|r| r.upstream.as_deref()),
+        "fork_current": updates.fork_installed.as_ref().map(|i| &i.tag),
+        "fork_current_commit": updates.fork_installed.as_ref().and_then(|i| i.commit.as_deref()),
+        "fork_supported": backend::fork_update_supported(),
+        "fork_error": updates.fork_error.as_deref(),
+    })
+}
+
 pub(super) fn update(check: bool, as_json: bool) -> Result<(), String> {
     let updates = backend::check_updates()?;
     if as_json && check {
-        json(serde_json::json!({
-            "horizon": updates.horizon.as_ref().map(|r| &r.tag),
-            "launcher": updates.launcher.as_ref().and_then(|r| backend::launcher_version(&r.tag)),
-            "launcher_current": backend::VERSION,
-        }));
+        json(update_json(&updates));
         return Ok(());
     }
     match &updates.horizon {
@@ -124,6 +138,31 @@ pub(super) fn update(check: bool, as_json: bool) -> Result<(), String> {
                 println!("Launcher: updated to {version}. Restart the launcher to use it.");
             }
         }
+    }
+    if let Some(error) = &updates.fork_error {
+        println!("Fork client: could not check for updates: {error}");
+    }
+    match &updates.fork {
+        Some(r) if check => {
+            println!("Fork client: {} is available ({}).", r.tag, r.asset);
+        }
+        Some(r) => {
+            let installed = backend::install_fork_update(
+                r,
+                progress(format!("Installing bundled game client {}", r.tag)),
+            )?;
+            println!("Fork client: installed {}.", installed.tag);
+        }
+        None if updates.fork_error.is_none() => {
+            if !backend::fork_update_supported() {
+                println!("Fork client: updates are not available on this platform.");
+            } else if let Some(installed) = &updates.fork_installed {
+                println!("Fork client: {} is up to date.", installed.tag);
+            } else {
+                println!("Fork client: no newer release is available.");
+            }
+        }
+        None => {}
     }
     Ok(())
 }

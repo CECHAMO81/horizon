@@ -7,8 +7,8 @@ use serde_json::{json, Value};
 use std::time::Duration;
 
 /// LittleSkin's API, and Ely.by's authlib-injector endpoint.
-pub const LITTLESKIN: &str = "https://littleskin.cn/api/yggdrasil";
-pub const ELYBY: &str = "https://authserver.ely.by/api/authlib-injector";
+pub const LITTLESKIN: &str = horizon_addresses::LITTLESKIN;
+pub const ELYBY: &str = horizon_addresses::ELYBY;
 
 /// What a service says about itself: its name, where players register, and the domains its
 /// texture URLs may use.
@@ -135,7 +135,11 @@ pub fn service_label(url: &str) -> String {
     let url = url.trim_end_matches('/');
     if url.eq_ignore_ascii_case(LITTLESKIN) {
         "LittleSkin".into()
-    } else if url.eq_ignore_ascii_case(ELYBY) || url.eq_ignore_ascii_case("https://ely.by") {
+    } else if url.eq_ignore_ascii_case(ELYBY)
+        || horizon_addresses::ELYBY_SITE
+            .iter()
+            .any(|site| url.eq_ignore_ascii_case(site))
+    {
         "Ely.by".into()
     } else {
         host(url).to_owned()
@@ -156,8 +160,18 @@ pub fn normalize_service(input: &str) -> Result<String, String> {
     };
     let url = match url.trim_end_matches('/').to_ascii_lowercase().as_str() {
         // The websites, not their API roots: the form and the docs name these.
-        "https://littleskin.cn" | "http://littleskin.cn" => LITTLESKIN.to_owned(),
-        "https://ely.by" | "http://ely.by" => ELYBY.to_owned(),
+        site if horizon_addresses::LITTLESKIN_SITE
+            .iter()
+            .any(|known| site.eq_ignore_ascii_case(known)) =>
+        {
+            LITTLESKIN.to_owned()
+        }
+        site if horizon_addresses::ELYBY_SITE
+            .iter()
+            .any(|known| site.eq_ignore_ascii_case(known)) =>
+        {
+            ELYBY.to_owned()
+        }
         _ => url,
     };
     let Some((scheme, rest)) = url.split_once("://") else {

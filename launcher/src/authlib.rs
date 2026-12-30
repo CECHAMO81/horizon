@@ -9,7 +9,7 @@ use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 /// Where the project publishes the newest build and its checksum.
-const LATEST: &str = "https://authlib-injector.yushi.moe/artifact/latest.json";
+const LATEST: &str = horizon_addresses::AUTHLIB_INJECTOR_LATEST;
 
 fn agent(url: &str) -> ureq::Agent {
     crate::proxy::agent(

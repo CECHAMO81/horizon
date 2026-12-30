@@ -18,6 +18,8 @@ use prepare_store::{prepare_minecraft_dir, OwnerDownload, PrepareMinecraft};
 
 /// Authority for game, launcher and native SDK release reads.
 pub const REPO: &str = "horizon-rust/horizon";
+/// The latest published release of this fork, which carries the matching patched game client.
+pub const FORK_RELEASE_API: &str = "https://api.github.com/repos/CECHAMO81/horizon/releases/latest";
 
 /// Where a crash is reported.
 pub fn issues_url() -> String {
@@ -68,12 +70,17 @@ pub struct Release {
 }
 
 pub mod api_fallback;
+mod fork_update;
 mod look_settings;
 mod play_log;
 mod play_step_log;
 mod process_output;
 mod release_assets;
 mod release_notes;
+pub use fork_update::{
+    check_fork_update, fork_update_supported, install_fork_update, installed_fork_release,
+    ForkInstalled, ForkRelease,
+};
 pub use play_step_log::{format_play_duration, play_step, PlayStepFailure, PlayStepTimer};
 pub use release_assets::PLATFORMS;
 pub use release_notes::{markdown_to_text, notes_summary};
@@ -4919,11 +4926,18 @@ impl Logged {
 
 // ----- Updates -----------------------------------------------------------------------------------
 
-/// What a check found: a Horizon build newer than every installed one, and a newer launcher.
+/// What a check found: a Horizon build newer than every installed one, a newer launcher and a
+/// newer `third-party-*` release of this fork's bundled game client.
 #[derive(Clone, Debug, Default, serde::Serialize)]
 pub struct Updates {
     pub horizon: Option<Release>,
     pub launcher: Option<Release>,
+    /// A newer bundled-client release of this fork that this platform can install.
+    pub fork: Option<ForkRelease>,
+    /// The fork release recorded as installed (or compiled into this launcher).
+    pub fork_installed: Option<ForkInstalled>,
+    /// Why the fork release check failed, when it did not disturb the upstream checks.
+    pub fork_error: Option<String>,
 }
 
 /// The newest installable game release, skipping pre-releases.
@@ -4985,20 +4999,29 @@ fn launcher_update_candidate(releases: &[Release], own: &str) -> Option<Release>
         .cloned()
 }
 
-/// Load the game's release list and both update kinds from the same snapshot. A list error
-/// reaches both.
+/// Load the game's release list and all update kinds from the same snapshot. A list error
+/// reaches both upstream kinds; a failed fork-release check is reported in `Updates::fork_error`
+/// so it cannot hide Horizon updates.
 /// `fresh`: the bases are asked now, never the list read in the last [`FRESH`] (the Versions
 /// page's Refresh). Links and the minimum version follow every verified list.
 pub fn releases_and_updates(
     fresh: bool,
     on_releases: impl FnOnce(Result<(Vec<Release>, Links), String>),
 ) -> Result<Updates, String> {
-    releases_and_updates_with(
+    let mut updates = releases_and_updates_with(
         || release_list_with(fresh),
         installed,
         launcher_releases_in,
         on_releases,
-    )
+    )?;
+    updates.fork_installed = installed_fork_release();
+    if fork_update::platform_asset().is_some() {
+        match check_fork_update() {
+            Ok(fork) => updates.fork = fork,
+            Err(error) => updates.fork_error = Some(error),
+        }
+    }
+    Ok(updates)
 }
 
 fn releases_and_updates_with(
@@ -5027,6 +5050,7 @@ fn releases_and_updates_with(
     Ok(Updates {
         horizon,
         launcher: launcher_update(&launchers(list)),
+        ..Updates::default()
     })
 }
 

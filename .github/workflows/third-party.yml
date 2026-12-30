@@ -1,7 +1,12 @@
 name: third-party build
-# This fork's manual, dry-run-only build of the launcher and its matching patched game client.
-# It publishes nothing and holds no secrets: every artifact stays in the run. Only Linux x86_64
-# and Windows x64 are built, on GitHub-hosted runners.
+# This fork's sync, build and release workflow for the launcher and its matching patched game
+# client. Every week (and on manual dispatch) it rebases `third-party` onto upstream `main`,
+# builds on GitHub-hosted Linux x86_64 and Windows x64 runners, and publishes a
+# `third-party-YYYY-MM-DD-<short_sha>` GitHub Release carrying the archives, their `SHA256SUMS`
+# (checked by the fork's bundled-client updater) and `horizon-source.tar.gz` (LGPL-3.0
+# corresponding source). No custom secrets are used; the job token is the repository token.
+# A rebase conflict fails the sync job without pushing and lists the conflicting files in the
+# step summary. Scheduled runs with no new upstream commits skip the build and stay green.
 #
 # Each packaged launcher finds its patched client in a `horizon-client/` folder beside it (or,
 # on Windows, beside `horizon-launcher-setup.exe`), with every program the launcher starts,
@@ -12,23 +17,125 @@ name: third-party build
 #   - Windows: `horizon-windows-x64.zip` (same layout, `horizon-launcher.exe`) and
 #     `horizon-launcher-setup-windows-x64.zip` (`horizon-launcher-setup.exe` beside
 #     `horizon-client/`, which its installer copies and validates).
-# The run also keeps `horizon-source.tar.gz` (git archive of the commit built) beside the
+# The release also carries `horizon-source.tar.gz` (git archive of the commit built) beside the
 # binaries and their `SHA256SUMS`, as LGPL-3.0 section 4's corresponding source requires.
 #
 # The launcher and game versions come from their crates (0.2.0 and 0.1.0 today); both are set
 # explicitly in the build environment and checked against the built programs' `--version`.
 on:
   workflow_dispatch:
+  schedule:
+    # Saturdays at 12:00 UTC.
+    - cron: '0 12 * * 6'
 
 permissions:
-  contents: read
+  contents: write
 
 env:
   # Test runs never reach the telemetry server: no live-count ping, no uploads (docs/telemetry.md).
   HORIZON_TELEMETRY_URL: "off"
 
 jobs:
+  sync:
+    runs-on: ubuntu-22.04
+    timeout-minutes: 15
+    outputs:
+      changed: ${{ steps.sync.outputs.changed }}
+      commit: ${{ steps.sync.outputs.commit }}
+      upstream: ${{ steps.sync.outputs.upstream }}
+      tag: ${{ steps.sync.outputs.tag }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: third-party
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Sync third-party with upstream main
+        id: sync
+        shell: bash
+        env:
+          TOKEN: ${{ github.token }}
+          EVENT_NAME: ${{ github.event_name }}
+          UPSTREAM_URL: https://github.com/horizon-rust/horizon.git
+        run: |
+          set -euo pipefail
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+
+          git fetch --no-tags "$UPSTREAM_URL" main:refs/remotes/upstream/main
+          upstream=$(git rev-parse upstream/main)
+          before=$(git rev-parse HEAD)
+          echo "Third-party HEAD: $before"
+          echo "Upstream main: $upstream"
+
+          no_rebase=false
+          if git merge-base --is-ancestor upstream/main HEAD; then
+            no_rebase=true
+          fi
+
+          if [[ "$EVENT_NAME" == "schedule" && "$no_rebase" == "true" ]]; then
+            echo "No new upstream commits: skipping the scheduled build."
+            {
+              echo "changed=false"
+              echo "commit=$before"
+              echo "upstream=$upstream"
+              echo "tag="
+            } >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+
+          if [[ "$no_rebase" == "true" ]]; then
+            echo "Upstream main is already in third-party: no rebase needed."
+            commit=$before
+          else
+            echo "Rebasing third-party onto $upstream."
+            if ! git rebase upstream/main; then
+              conflicts=$(git diff --name-only --diff-filter=U | LC_ALL=C sort -u || true)
+              git rebase --abort || true
+              {
+                echo "### Third-party sync conflicts"
+                echo
+                echo "Rebasing \`third-party\` onto upstream \`$upstream\` conflicted. Nothing was pushed."
+                echo
+                if [[ -n "$conflicts" ]]; then
+                  echo "Conflicting files:"
+                  echo
+                  while IFS= read -r file; do
+                    [[ -n "$file" ]] && echo "- \`$file\`"
+                  done <<< "$conflicts"
+                else
+                  echo "No unmerged files were reported; see the job log for the rebase error."
+                fi
+              } >> "$GITHUB_STEP_SUMMARY"
+              if [[ -n "$conflicts" ]]; then
+                list=$(printf '%s\n' "$conflicts" | paste -sd ' ' -)
+                echo "::error title=Upstream sync conflicts::Rebasing onto $upstream conflicted in: $list. Resolve the conflicts locally, push third-party, then rerun this workflow."
+              else
+                echo "::error title=Upstream sync failed::Rebasing onto $upstream failed without listing a conflicting file; see the job log."
+              fi
+              exit 1
+            fi
+            commit=$(git rev-parse HEAD)
+            echo "Pushing the clean rebase $commit to third-party."
+            auth=$(printf 'x-access-token:%s' "$TOKEN" | base64 -w0)
+            git -c "http.extraheader=AUTHORIZATION: basic $auth" \
+              push --force-with-lease="refs/heads/third-party:$before" \
+              origin "HEAD:refs/heads/third-party"
+          fi
+
+          date=$(date -u +%Y-%m-%d)
+          tag="third-party-${date}-${commit:0:7}"
+          echo "changed=true"
+          {
+            echo "changed=true"
+            echo "commit=$commit"
+            echo "upstream=$upstream"
+            echo "tag=$tag"
+          } >> "$GITHUB_OUTPUT"
+
   prepare:
+    needs: sync
+    if: needs.sync.outputs.changed == 'true'
     runs-on: ubuntu-22.04
     timeout-minutes: 10
     outputs:
@@ -37,6 +144,7 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
+          ref: ${{ needs.sync.outputs.commit }}
           persist-credentials: false
       - name: Read the launcher and game versions
         id: versions
@@ -67,7 +175,9 @@ jobs:
           } >> "$GITHUB_OUTPUT"
       - name: The corresponding source of this build
         shell: bash
-        run: git archive --format=tar.gz --prefix="horizon-${GITHUB_SHA:0:7}/" -o horizon-source.tar.gz HEAD
+        env:
+          COMMIT: ${{ needs.sync.outputs.commit }}
+        run: git archive --format=tar.gz --prefix="horizon-${COMMIT:0:7}/" -o horizon-source.tar.gz HEAD
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: horizon-source.tar.gz
@@ -76,11 +186,14 @@ jobs:
           retention-days: 7
 
   wasm-std:
+    needs: sync
+    if: needs.sync.outputs.changed == 'true'
     runs-on: ubuntu-22.04
     timeout-minutes: 30
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
+          ref: ${{ needs.sync.outputs.commit }}
           persist-credentials: false
       - id: rust
         shell: bash
@@ -104,7 +217,8 @@ jobs:
           retention-days: 3
 
   build:
-    needs: [prepare, wasm-std]
+    needs: [sync, prepare, wasm-std]
+    if: needs.sync.outputs.changed == 'true'
     name: build ${{ matrix.name }}
     strategy:
       fail-fast: false
@@ -141,6 +255,7 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
+          ref: ${{ needs.sync.outputs.commit }}
           persist-credentials: false
           clean: true
       - id: rust
@@ -189,8 +304,12 @@ jobs:
         working-directory: launcher
         shell: bash
         env:
-          # The launcher's own version (launcher/src/backend.rs VERSION).
+          # The launcher's own version (launcher/src/backend.rs VERSION) and the fork release this
+          # package belongs to: the fork updater compares installed releases against these.
           HORIZON_LAUNCHER_VERSION: ${{ needs.prepare.outputs.launcher_version }}
+          HORIZON_FORK_TAG: ${{ needs.sync.outputs.tag }}
+          HORIZON_FORK_COMMIT: ${{ needs.sync.outputs.commit }}
+          HORIZON_FORK_UPSTREAM: ${{ needs.sync.outputs.upstream }}
         run: cargo build --release --locked
       - name: Stage the bundled patched client
         shell: bash
@@ -472,9 +591,14 @@ jobs:
           retention-days: 7
 
   dist:
-    needs: [prepare, build]
+    needs: [sync, prepare, build]
+    if: needs.sync.outputs.changed == 'true'
     runs-on: ubuntu-22.04
     timeout-minutes: 15
+    env:
+      COMMIT: ${{ needs.sync.outputs.commit }}
+      UPSTREAM: ${{ needs.sync.outputs.upstream }}
+      TAG: ${{ needs.sync.outputs.tag }}
     steps:
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
@@ -498,9 +622,11 @@ jobs:
           sha256sum -c SHA256SUMS
           cat SHA256SUMS
           {
-            echo "### Third-party build (dry run, publishes nothing)"
+            echo "### Third-party build"
             echo
-            echo "- Commit: \`$GITHUB_SHA\`"
+            echo "- Fork commit: \`$COMMIT\`"
+            echo "- Upstream base: \`$UPSTREAM\`"
+            echo "- Release tag: \`$TAG\`"
             echo "- Corresponding source: \`horizon-source.tar.gz\`"
             echo
             echo '```'
@@ -513,3 +639,73 @@ jobs:
           path: dist/
           if-no-files-found: error
           retention-days: 14
+
+  release:
+    needs: [sync, prepare, build, dist]
+    if: needs.sync.outputs.changed == 'true'
+    runs-on: ubuntu-22.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: third-party-dist
+          path: dist
+      - name: Publish the third-party GitHub Release
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPOSITORY: ${{ github.repository }}
+          TAG: ${{ needs.sync.outputs.tag }}
+          COMMIT: ${{ needs.sync.outputs.commit }}
+          UPSTREAM: ${{ needs.sync.outputs.upstream }}
+          LAUNCHER_VERSION: ${{ needs.prepare.outputs.launcher_version }}
+          GAME_VERSION: ${{ needs.prepare.outputs.game_version }}
+        run: |
+          set -euo pipefail
+          cd dist
+          [[ "$TAG" =~ ^third-party-[0-9]{4}-[0-9]{2}-[0-9]{2}-[0-9a-f]{7}$ ]] || {
+            echo "::error::unexpected third-party release tag: $TAG"; exit 1;
+          }
+          [[ "$TAG" == third-party-*-"${COMMIT:0:7}" ]] || {
+            echo "::error::release tag $TAG does not end in the fork commit ${COMMIT:0:7}"; exit 1;
+          }
+          assets=(
+            horizon-linux-x86_64.tar.gz
+            horizon-launcher-linux-x86_64.AppImage
+            horizon-windows-x64.zip
+            horizon-launcher-setup-windows-x64.zip
+            horizon-source.tar.gz
+            SHA256SUMS
+          )
+          for file in "${assets[@]}"; do
+            [[ -s "$file" ]] || { echo "::error::$file was not built"; exit 1; }
+          done
+          [[ "$(find . -maxdepth 1 -type f | wc -l)" -eq "${#assets[@]}" ]] || {
+            echo "::error::third-party-dist has unexpected files"; ls -l; exit 1;
+          }
+          sha256sum -c SHA256SUMS
+          notes="$RUNNER_TEMP/third-party-release-notes.md"
+          {
+            echo "Third-party Horizon build with this fork's patched game client bundled beside the launcher."
+            echo
+            echo "- Fork commit: \`$COMMIT\`"
+            echo "- Upstream base commit: \`$UPSTREAM\` ([horizon-rust/horizon@${UPSTREAM:0:7}](https://github.com/horizon-rust/horizon/commit/$UPSTREAM))"
+            echo "- Release tag: \`$TAG\`"
+            echo "- Launcher version: \`$LAUNCHER_VERSION\`"
+            echo "- Game version: \`$GAME_VERSION\`"
+            echo "- Corresponding source (LGPL-3.0): \`horizon-source.tar.gz\`"
+            echo
+            echo "## SHA-256"
+            echo
+            echo '```'
+            cat SHA256SUMS
+            echo '```'
+          } > "$notes"
+          title="Horizon third-party $TAG"
+          if gh release view "$TAG" --repo "$REPOSITORY" > /dev/null 2>&1; then
+            gh release edit "$TAG" --repo "$REPOSITORY" --title "$title" --notes-file "$notes" --latest --prerelease=false
+            gh release upload "$TAG" --repo "$REPOSITORY" --clobber "${assets[@]}"
+          else
+            gh release create "$TAG" --repo "$REPOSITORY" --target "$COMMIT" --title "$title" \
+              --notes-file "$notes" --latest "${assets[@]}"
+          fi

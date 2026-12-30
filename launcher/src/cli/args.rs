@@ -970,7 +970,7 @@ pub(super) enum Cmd {
         #[arg(long, conflicts_with = "crash")]
         launcher: bool,
     },
-    /// Look for a newer Horizon release and launcher, and install them
+    /// Look for a newer Horizon release, launcher and fork bundled client, and install them
     Update {
         /// Only report what is available
         #[arg(long)]

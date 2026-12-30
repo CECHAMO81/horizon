@@ -147,3 +147,14 @@ pub const HORIZON_MIXINS_SOURCE: &str =
 /// whose `sdk.json` names their build; a release's tag and file follow. `HORIZON_SDK_BASE`
 /// overrides it.
 pub const SDK_RELEASES: &str = "https://github.com/horizon-rust/horizon/releases/download";
+
+/// authlib-injector's artifact service: the official Java agent and its published checksum.
+pub const AUTHLIB_INJECTOR_LATEST: &str = "https://authlib-injector.yushi.moe/artifact/latest.json";
+
+/// LittleSkin's Yggdrasil API, and the website roots accepted as an alias for it.
+pub const LITTLESKIN: &str = "https://littleskin.cn/api/yggdrasil";
+pub const LITTLESKIN_SITE: &[&str] = &["https://littleskin.cn", "http://littleskin.cn"];
+
+/// Ely.by's authlib-injector endpoint, and the website roots accepted as an alias for it.
+pub const ELYBY: &str = "https://authserver.ely.by/api/authlib-injector";
+pub const ELYBY_SITE: &[&str] = &["https://ely.by", "http://ely.by"];
